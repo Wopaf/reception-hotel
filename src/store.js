@@ -7,7 +7,7 @@ const { defaultData } = require('./defaults');
 
 const COLLECTIONS = [
   'categories', 'mails', 'handover', 'tasks', 'templates', 'contacts',
-  'lostFound', 'luggage', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq',
+  'lostFound', 'luggage', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'sent', 'clients',
 ];
 
 class Store {

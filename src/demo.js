@@ -6,6 +6,7 @@ function seedDemo(store) {
   const acc = { id: 'demo', label: 'Réception (démo)', provider: 'gmail', user: 'reception@exemple.com', host: 'imap.gmail.com', port: 993, authType: 'password', enabled: true };
   d.settings.accounts = [acc];
   d.settings.staff = ['Camille', 'Sami', 'Léa'];
+  d.settings.staffColors = { Camille: '#1f7ae0', Sami: '#2f8f5b', Léa: '#e08a1e' };
   d.settings.currentUser = 'Camille';
   d.settings.hotelName = 'Hôtel Démo';
   const ago = (h) => new Date(Date.now() - h * 3600000).toISOString();
@@ -27,8 +28,25 @@ function seedDemo(store) {
       attachments: i === 4 ? ['facture.pdf'] : [], status: i === 6 ? 'doing' : i === 7 ? 'done' : 'todo',
       assignee: i === 6 ? 'Sami' : '', note: '', manual: false, addedAt: ago(0),
     };
-    return Object.assign(m, classify(m, d.categories));
+    if (i === 2) m.rich = 'Bonjour,\n\nAuriez-vous une <b>chambre double</b> du <b>12 au 15 juillet</b> ? Avez-vous un <i>parking</i> ?\n\nNous avons vu votre <a class="mail-link" href="#" data-href="https://www.exemple.fr/hotel">site internet</a>, et cet avis : <a class="mail-link" href="#" data-href="https://avis.exemple.com/hotel-demo">https://avis.exemple.com/hotel-demo</a>\n\nMarie';
+    Object.assign(m, classify(m, d.categories));
+    if (i === 7) Object.assign(m, { box: 'spam', serverFolder: 'Spam' });
+    return m;
   });
+  d.mails.push({
+    id: 'demo:1:20', accountId: 'demo', uid: 20, uidValidity: '1', messageId: '<demo20@exemple>', date: ago(80),
+    from: 'claire.morel@exemple.fr', fromName: 'Claire Morel', to: acc.user, replyTo: '', subject: 'Merci pour le séjour',
+    text: 'Bonjour, merci pour ce très bon séjour, nous reviendrons !', snippet: 'Bonjour, merci pour ce très bon séjour, nous reviendrons !',
+    attachments: [], status: 'done', assignee: 'Léa', note: '', manual: false, addedAt: ago(80), box: 'archive', serverFolder: 'Archives', categoryId: null, matched: null,
+  });
+  d.sent = [
+    { id: 'demo:sent:1:1', accountId: 'demo', uid: 1, uidValidity: '1', folder: '[Gmail]/Messages envoyés', messageId: '<s1@exemple>', inReplyTo: '<demo2@exemple>',
+      date: ago(3), to: 'Marie Dupont <marie.dupont@exemple.fr>', toName: 'Marie Dupont', cc: '', subject: 'RE: Demande de disponibilité pour juillet',
+      text: 'Bonjour Marie,\n\nNous avons une chambre double disponible du 12 au 15 juillet. Le parking est gratuit.\n\nLa réception', snippet: 'Bonjour Marie, Nous avons une chambre double disponible du 12 au 15 juillet.', attachments: [] },
+    { id: 'demo:sent:1:2', accountId: 'demo', uid: 2, uidValidity: '1', folder: '[Gmail]/Messages envoyés', messageId: '<s2@exemple>', inReplyTo: '',
+      date: ago(26), to: 'Blanchisserie <contact@blanchisserie.fr>', toName: 'Blanchisserie', cc: '', subject: 'Commande de linge',
+      text: 'Bonjour,\n\nMerci de nous livrer 40 draps supplémentaires vendredi.\n\nLa réception', snippet: 'Bonjour, Merci de nous livrer 40 draps supplémentaires vendredi.', attachments: [] },
+  ];
   const soon = new Date(Date.now() + 2 * 3600000);
   const pad = (n) => String(n).padStart(2, '0');
   const local = (x) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}T${pad(x.getHours())}:${pad(x.getMinutes())}`;

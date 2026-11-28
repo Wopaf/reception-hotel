@@ -94,17 +94,8 @@
       const items = all.filter((t) => filter(t) && App.match(state.q, t.title, t.room, t.notes, t.assignee))
         .sort((a, b) => (state.tab === 'done' ? (a.doneAt < b.doneAt ? 1 : -1) : String(a.due || '9').localeCompare(String(b.due || '9'))));
       el.innerHTML = `
-        <div class="card">
-          <div class="row" style="flex-wrap:wrap">
-            <select data-qt>${TYPES.map((t) => `<option>${t}</option>`).join('')}</select>
-            <input type="text" data-qtitle placeholder="Ajout rapide : ex. Taxi pour l'aéroport" style="flex:1;min-width:220px">
-            <input type="text" data-qroom placeholder="Chambre" style="width:90px">
-            <input type="datetime-local" data-qdue value="${App.datetimeValue(new Date(Date.now() + 3600000))}">
-            <button class="btn btn-primary" data-qadd>Ajouter</button>
-            <button class="btn" data-new>Formulaire complet…</button>
-          </div>
-        </div>
-        <div class="toolbar" style="margin-top:16px">
+        <div class="toolbar">
+          <button class="btn btn-primary" data-new>${App.icon('plus')} Nouvelle tâche / rappel</button>
           <div class="tabs" style="margin:0;border:0">${TABS.map(([id, label, f]) => `<button class="tab ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}<span class="n">${all.filter(f).length}</span></button>`).join('')}</div>
           <span class="spacer"></span>
           <input type="search" class="search" placeholder="Rechercher" value="${esc(state.q)}" data-q>
@@ -115,19 +106,7 @@
       App.bindTaskLines(el.querySelector('[data-list]'), all);
       el.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => { state.tab = b.dataset.tab; App.refresh(); }));
       el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
-      el.querySelector('[data-new]').addEventListener('click', () => App.editTask({ type: el.querySelector('[data-qt]').value }));
-      const quickAdd = async () => {
-        const title = el.querySelector('[data-qtitle]').value.trim();
-        if (!title) return App.toast('Indiquez la tâche', 'error');
-        await App.db.upsert('tasks', {
-          title, type: el.querySelector('[data-qt]').value, room: el.querySelector('[data-qroom]').value.trim(),
-          due: el.querySelector('[data-qdue]').value, repeat: 'none', notes: '', assignee: '',
-        });
-        App.toast('Ajouté', 'ok');
-        App.refresh();
-      };
-      el.querySelector('[data-qadd]').addEventListener('click', quickAdd);
-      el.querySelector('[data-qtitle]').addEventListener('keydown', (e) => { if (e.key === 'Enter') quickAdd(); });
+      el.querySelector('[data-new]').addEventListener('click', () => App.editTask());
       el.querySelector('[data-purge]')?.addEventListener('click', async () => {
         if (!(await App.confirm(`Supprimer définitivement les ${items.length} tâches terminées affichées ?`))) return;
         for (const t of items) await App.db.remove('tasks', t.id);
@@ -135,11 +114,31 @@
       });
     },
     async selftest(el) {
-      el.querySelector('[data-qtitle]').value = 'Test réveil';
-      el.querySelector('[data-qadd]').click();
-      await new Promise((r) => setTimeout(r, 200));
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (el.querySelector('[data-qtitle]')) throw new Error('le panneau d’ajout rapide est encore sur la page');
+      el.querySelector('[data-new]').click();
+      await wait(200);
+      App.$('.modal [name="title"]').value = 'Test réveil';
+      // Calendrier maison : ouverture, choix d'un jour, de l'heure, validation.
+      const field = App.$('.modal .dp-field');
+      if (!field) throw new Error('le champ date n’utilise pas le nouveau calendrier');
+      field.click();
+      await wait(150);
+      const pop = App.$('.dp-pop');
+      if (!pop) throw new Error('le calendrier ne s’ouvre pas');
+      pop.querySelector('[data-nav="1"]').click();
+      [...pop.querySelectorAll('.dp-day:not(.out)')].find((d) => d.textContent === '15').click();
+      pop.querySelector('[data-t="h"][data-d="1"]').click();
+      console.log('SHOT calendar');
+      await wait(400);
+      pop.querySelector('[data-ok]').click();
+      const due = App.$('.modal [name="due"]').value;
+      if (!/^\d{4}-\d{2}-15T\d{2}:\d{2}$/.test(due)) throw new Error('date choisie incorrecte : ' + due);
+      if (!/15/.test(field.textContent)) throw new Error('le champ n’affiche pas la date choisie');
+      App.$('.modal [type=submit]').click();
+      await wait(400);
       const tasks = await App.db.list('tasks');
-      if (!tasks.some((t) => t.title === 'Test réveil')) throw new Error('tâche non créée');
+      if (!tasks.some((t) => t.title === 'Test réveil' && t.due === due)) throw new Error('tâche non créée');
     },
   });
 })();

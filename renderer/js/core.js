@@ -113,8 +113,156 @@
   };
   App.catPill = (catId) => {
     const c = App.categories.find((x) => x.id === catId);
-    if (!c) return '<span class="pill"><span class="dot dot-empty"></span>Non classé</span>';
-    return `<span class="pill"><span class="dot" style="background:${c.color}"></span>${App.esc(c.name)}</span>`;
+    if (!c) return '<span class="pill">Non classé</span>';
+    return `<span class="pill">${App.esc(c.name)}</span>`;
+  };
+
+  // ---------- Menu déroulant des membres de l'équipe ----------
+  // La valeur actuelle est conservée même si la personne a été retirée de l'équipe.
+  App.staffOptions = (value = '', emptyLabel = '— Personne —') => {
+    const staff = App.settings?.staff || [];
+    const names = value && !staff.includes(value) ? [...staff, value] : staff;
+    return `<option value="">${App.esc(emptyLabel)}</option>`
+      + names.map((n) => `<option value="${App.esc(n)}" ${n === value ? 'selected' : ''}>${App.esc(n)}</option>`).join('')
+      + (staff.length ? '' : '<option value="" disabled>Ajoutez l’équipe dans Paramètres</option>');
+  };
+
+  // ---------- Contenu d'un mail : gras, italique, liens cliquables ----------
+  const URL_RE = /\bhttps?:\/\/[^\s<>"']+[^\s<>"'.,;:!?)\]]/g;
+  // Texte simple : *gras* et _italique_ (habitude des mails en texte brut) et adresses web en liens.
+  App.mailBodyHtml = (m) => {
+    if (m.rich) return m.rich; // déjà nettoyé à la relève (seulement <b>, <i> et liens)
+    return App.esc(m.text || m.snippet || '(mail vide)')
+      .replace(/(^|[\s(])\*([^*\n]{1,120}?)\*(?=[\s.,;:!?)]|$)/gm, '$1<b>$2</b>')
+      .replace(/(^|[\s(])_([^_\n]{1,120}?)_(?=[\s.,;:!?)]|$)/gm, '$1<i>$2</i>')
+      .replace(URL_RE, (u) => `<a class="mail-link" href="#" data-href="${u}">${u}</a>`);
+  };
+
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch (_) { return ''; } };
+  // Toujours une confirmation avec avertissement avant d'ouvrir un lien reçu par mail.
+  App.openLink = async (url, label = '') => {
+    const mail = /^mailto:/i.test(url);
+    const host = mail ? url.replace(/^mailto:/i, '').split('?')[0] : hostOf(url);
+    // Texte du lien qui annonce une autre adresse que la vraie destination (technique d'hameçonnage).
+    const shown = hostOf(/^https?:\/\//i.test(label.trim()) ? label.trim() : /^[\w-]+(\.[\w-]+)+(\/|$)/.test(label.trim()) ? 'https://' + label.trim() : '');
+    const mismatch = !mail && shown && host && shown !== host && !host.endsWith('.' + shown) && !shown.endsWith('.' + host);
+    const ok = await App.modal({
+      title: mail ? 'Écrire à cette adresse ?' : 'Ouvrir ce lien ?',
+      submitLabel: mail ? 'Ouvrir ma messagerie' : 'Ouvrir le lien',
+      html: `
+        <div class="link-warn">
+          <p style="margin-top:0">${mail ? 'Votre logiciel de messagerie va s’ouvrir pour écrire à :' : 'Ce lien va s’ouvrir dans votre navigateur internet. Il mène vers le site :'}</p>
+          <div class="link-host">${App.icon(mail ? 'mail' : 'globe')} ${App.esc(host || url)}</div>
+          ${mail ? '' : `<div class="link-url">${App.esc(url)}</div>`}
+          ${mismatch ? `<div class="link-alert danger">${App.icon('triangle-alert')}<div><b>Attention, lien trompeur :</b> le texte du lien affiche « ${App.esc(shown)} » mais il mène en réalité vers « ${App.esc(host)} ». C’est souvent le signe d’un mail frauduleux.</div></div>` : ''}
+          <div class="link-alert">${App.icon('shield-alert')}<div>N’ouvrez que les liens d’expéditeurs de confiance. Après avoir cliqué sur un lien reçu par mail, ne saisissez jamais de mot de passe ni de numéro de carte bancaire.</div></div>
+        </div>`,
+      danger: mismatch,
+      onSubmit: () => true,
+    });
+    if (ok === true) App.call('open:external', url).catch((err) => App.toast(err.message, 'error'));
+  };
+  document.addEventListener('click', (e) => {
+    const a = e.target.closest('a.mail-link');
+    if (!a) return;
+    e.preventDefault();
+    const url = a.dataset.href || '';
+    if (/^(https?:|mailto:)/i.test(url)) App.openLink(url, a.textContent || '');
+  });
+
+  // ---------- Menu flottant « ⋯ » ----------
+  // items : [{ label, icon, danger, run }]. Se ferme au clic ailleurs ou avec Échap.
+  App.popMenu = (anchor, items) => {
+    App.$$('.pop-menu').forEach((m) => m.remove());
+    const menu = document.createElement('div');
+    menu.className = 'menu pop-menu';
+    menu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>'
+      : `<button type="button" data-i="${i}" class="${it.danger ? 'danger' : ''}">${App.icon(it.icon)} ${App.esc(it.label)}</button>`)).join('');
+    document.body.appendChild(menu);
+    const r = anchor.getBoundingClientRect();
+    const top = r.bottom + 4 + menu.offsetHeight > window.innerHeight - 8 ? r.top - menu.offsetHeight - 4 : r.bottom + 4;
+    menu.style.top = `${Math.max(8, top)}px`;
+    menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
+    const close = () => { menu.remove(); document.removeEventListener('mousedown', onDown, true); window.removeEventListener('keydown', onKey, true); };
+    const onDown = (e) => { if (!menu.contains(e.target)) close(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    menu.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (!b) return;
+      close();
+      items[Number(b.dataset.i)].run();
+    });
+    return menu;
+  };
+
+  // ---------- Couleur de chaque membre de l'équipe ----------
+  App.STAFF_COLORS = ['#d64545', '#e08a1e', '#d4b106', '#2f8f5b', '#14a3a3', '#1f7ae0', '#7a5cff', '#a83279', '#e05d9b', '#8a6a4f', '#6b7a8f', '#f2e8d5'];
+  App.staffColor = (name) => App.settings?.staffColors?.[name] || '';
+  // Texte blanc sur fond foncé, noir sur fond clair.
+  App.textOn = (hex) => {
+    const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex || '');
+    if (!m) return '#fff';
+    const [r, g, b] = m.slice(1).map((x) => parseInt(x, 16));
+    return (r * 299 + g * 587 + b * 114) / 1000 > 150 ? '#1a1a1a' : '#fff';
+  };
+  App.staffAvatarStyle = (name) => {
+    const c = App.staffColor(name);
+    return c ? `background:${c};color:${App.textOn(c)}` : '';
+  };
+
+  // ---------- Thèmes de l'application (un par membre de l'équipe) ----------
+  App.THEMES = [
+    { id: 'classic', name: 'Classique', desc: 'Noir, blanc et crème (par défaut)', side: '#3a3833', bg: '#f6f5f2', card: '#ebe8e2', primary: '#38362f' },
+    { id: 'pastel', name: 'Pastel', desc: 'Doux : lavande et rose poudré', side: 'linear-gradient(180deg,#635a9c,#82689f)', bg: '#f8f6fc', card: '#eee8f8', primary: '#9d8fd6' },
+    { id: 'dynamic', name: 'Dynamique', desc: 'Indigo et violet, façon web app', side: 'linear-gradient(165deg,#2c2e5e,#4b4185)', bg: '#f4f6fb', card: '#e9ecfb', primary: '#5d55c9' },
+    { id: 'sage', name: 'Sauge', desc: 'Vert doux et naturel', side: '#3f5a4a', bg: '#f3f5f0', card: '#e5ebdf', primary: '#5a7d63' },
+    { id: 'terracotta', name: 'Terracotta', desc: 'Chaleureux : ocre et brique', side: '#8c4a32', bg: '#faf5f0', card: '#f5e6da', primary: '#c2643f' },
+  ];
+  App.staffTheme = (name) => App.settings?.staffThemes?.[name] || 'classic';
+  // Le thème suit la personne choisie dans « À la réception ».
+  App.applyTheme = (id = App.me() ? App.staffTheme(App.me()) : 'classic') => {
+    if (id === 'classic') delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = id;
+  };
+  App.themePreviewHtml = (t) => `<span class="theme-prev" style="background:${t.bg}"><span class="tp-side" style="background:${t.side}"></span>
+    <span class="tp-main"><span class="tp-card" style="background:#fff"></span><span class="tp-card" style="background:${t.card}"></span><span class="tp-btn" style="background:${t.primary}"></span></span></span>`;
+
+  // ---------- Recherche tolérante aux fautes de frappe ----------
+  // Distance de Levenshtein (nombre de lettres à changer, ajouter ou retirer).
+  const lev = (a, b) => {
+    if (a === b) return 0;
+    let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const cur = [i];
+      for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+    return prev[b.length];
+  };
+  const tolerance = (len) => (len <= 3 ? 0 : len <= 5 ? 1 : 2);
+  // Score de 0 (pas trouvé) à 1 (trouvé tel quel). Chaque mot tapé doit se retrouver dans le texte,
+  // éventuellement avec une ou deux fautes (« parkign » trouve « parking », « wiffi » trouve « wifi »).
+  App.fuzzyScore = (query, text) => {
+    const qWords = App.norm(query).split(/[^a-z0-9]+/).filter((w) => w.length > 1 || /\d/.test(w));
+    if (!qWords.length) return 1;
+    const t = App.norm(text);
+    const words = t.split(/[^a-z0-9]+/).filter(Boolean);
+    let score = 0;
+    for (const q of qWords) {
+      if (t.includes(q)) { score += 1; continue; }
+      const tol = tolerance(q.length);
+      let best = Infinity;
+      for (const w of words) {
+        // Compare au mot entier et à son début (le mot est peut-être en cours de frappe).
+        best = Math.min(best, lev(q, w), w.length > q.length ? lev(q, w.slice(0, q.length)) : Infinity);
+        if (best === 0) break;
+      }
+      if (best > tol) return 0;
+      score += 1 - best / (q.length + 1);
+    }
+    return score / qWords.length;
   };
 
   // ---------- Liste des membres de l'équipe (auto-complétion) ----------
@@ -125,13 +273,13 @@
   };
 
   // ---------- Modales ----------
-  App.modal = ({ title, html, wide, submitLabel = 'Enregistrer', cancelLabel = 'Annuler', onSubmit, onOpen, danger }) =>
+  App.modal = ({ title, html, wide, cls = '', submitLabel = 'Enregistrer', cancelLabel = 'Annuler', onSubmit, onOpen, danger }) =>
     new Promise((resolve) => {
       const root = App.$('#modal-root');
       const wrap = document.createElement('div');
       wrap.className = 'modal-backdrop';
       wrap.innerHTML = `
-        <form class="modal ${wide ? 'wide' : ''}" novalidate>
+        <form class="modal ${wide ? 'wide' : ''} ${cls}" novalidate>
           <div class="modal-head"><h2>${App.esc(title)}</h2><button type="button" class="icon-btn" data-close>${App.icon('x')}</button></div>
           <div class="modal-body">${html}</div>
           <div class="modal-foot">
@@ -187,7 +335,7 @@
       case 'checkbox':
         return `<label class="field check-field ${f.full ? 'full' : ''}"><input type="checkbox" name="${f.name}" ${v ? 'checked' : ''}><span>${App.esc(f.label)}</span></label>`;
       case 'staff':
-        input = `<input type="text" name="${f.name}" list="staff-list" value="${App.esc(v)}" ${req} ${ph} autocomplete="off">`;
+        input = `<select name="${f.name}" ${req}>${App.staffOptions(v, f.placeholder || '— Personne —')}</select>`;
         break;
       case 'datetime':
         input = `<input type="datetime-local" name="${f.name}" value="${App.esc(v)}" ${req}>`;
@@ -225,9 +373,13 @@
       <div class="nav-group">${App.esc(g.group)}</div>
       ${g.items.map((id) => {
         const v = App.views[id];
-        return `<button class="nav-item ${App.current === id ? 'active' : ''}" data-view="${id}"><span class="ico">${App.icon(v.icon)}</span>${App.esc(v.title)}<span class="count" id="count-${id}"></span></button>`;
+        return `<button class="nav-item ${App.current === id ? 'active' : ''}" data-view="${id}"><span class="ico">${App.icon(v.icon)}</span><span class="lbl">${App.esc(v.title)}</span><span class="count" id="count-${id}"></span></button>`;
       }).join('')}`).join('');
-    App.$$('.nav-item', nav).forEach((b) => b.addEventListener('click', () => App.go(b.dataset.view)));
+    App.$$('.nav-item', nav).forEach((b) => b.addEventListener('click', () => {
+      App.go(b.dataset.view);
+      // Chaque clic sur « Mails » relève les nouveaux mails.
+      if (b.dataset.view === 'mails' && App.syncNow) App.syncNow();
+    }));
   };
 
   App.go = async (id) => {
@@ -235,8 +387,9 @@
     if (!v) return;
     if (App.current && App.views[App.current].leave) App.views[App.current].leave();
     App.current = id;
-    App.$$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === id));
-    App.$('#view-title').textContent = v.title;
+    // Un écran hors menu (ex. Catégories) garde son écran « parent » (ex. Mails) en surbrillance.
+    App.$$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === (v.parent || id)));
+    document.title = `${v.title} — Réception Hôtel`;
     await App.renderInto(id, true);
   };
   // Chaque rendu se fait dans un conteneur neuf : les anciens écouteurs d'événements disparaissent avec lui.
@@ -246,7 +399,10 @@
     const el = document.createElement('div');
     await App.views[id].render(el);
     if (App.current !== id) return;
+    // Écran « plein cadre » (ex. Mails) : la page ne défile pas, seules ses zones internes défilent.
+    host.classList.toggle('fit', !!App.views[id].fit);
     host.replaceChildren(el);
+    if (App.applySyncState) App.applySyncState();
     host.scrollTop = resetScroll ? 0 : top;
   };
   App.refresh = async () => {
@@ -255,22 +411,23 @@
   App.refreshIf = (...ids) => { if (ids.includes(App.current)) App.refresh(); };
 
   // Petit test automatique : affiche chaque écran et signale les erreurs.
-  App.selftest = async () => {
+  App.selftest = async (only = '') => {
+    const wanted = only ? only.split(',').map((x) => x.trim()) : null;
     window.addEventListener('error', (e) => App.errors.push(e.message));
     window.addEventListener('unhandledrejection', (e) => App.errors.push(String(e.reason?.message || e.reason)));
-    for (const g of App.nav) {
-      for (const id of g.items) {
-        try { await App.go(id); console.log('vue ok : ' + id); } catch (err) { App.errors.push(`${id}: ${err.message}`); }
-        console.log('SHOT ' + id);
+    // Tous les écrans : ceux du menu et ceux accessibles seulement depuis un autre écran.
+    const ids = [...new Set([...App.nav.flatMap((g) => g.items), ...Object.keys(App.views)])].filter((id) => !wanted || wanted.includes(id));
+    for (const id of ids) {
+      try { await App.go(id); console.log('vue ok : ' + id); } catch (err) { App.errors.push(`${id}: ${err.message}`); }
+      console.log('SHOT ' + id);
+      await new Promise((r) => setTimeout(r, 400));
+      if (App.views[id].selftest) {
+        try { await App.views[id].selftest(App.$('#view')); console.log('scénario ok : ' + id); } catch (err) { App.errors.push(`${id} (scénario): ${err.stack || err.message}`); }
+        console.log('SHOT ' + id + '-2');
         await new Promise((r) => setTimeout(r, 400));
-        if (App.views[id].selftest) {
-          try { await App.views[id].selftest(App.$('#view')); console.log('scénario ok : ' + id); } catch (err) { App.errors.push(`${id} (scénario): ${err.stack || err.message}`); }
-          console.log('SHOT ' + id + '-2');
-          await new Promise((r) => setTimeout(r, 400));
-        }
       }
     }
-    for (const [name, fn] of App.extraSelftests || []) {
+    for (const [name, fn] of (App.extraSelftests || []).filter(([n]) => !wanted || wanted.includes(n))) {
       try { await fn(); console.log('scénario ok : ' + name); } catch (err) { App.errors.push(`${name}: ${err.stack || err.message}`); }
     }
     await new Promise((r) => setTimeout(r, 300));

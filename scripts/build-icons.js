@@ -11,7 +11,9 @@ const NAMES = [
   'hand', 'pencil', 'check', 'x', 'arrow-right', 'globe', 'party-popper', 'landmark', 'hotel', 'thumbs-up', 'user',
   'users', 'coins', 'database', 'copy', 'paperclip', 'phone', 'package', 'repeat', 'volume-2', 'bell', 'spell-check',
   'flame', 'clock', 'printer', 'trash-2', 'car-taxi-front', 'bed-double', 'brush', 'circle', 'plus', 'send',
-  'download', 'sparkles', 'circle-check', 'rotate-cw', 'info',
+  'download', 'sparkles', 'circle-check', 'rotate-cw', 'info', 'eye', 'ellipsis', 'arrow-left', 'chevrons-up-down', 'archive', 'calendar',
+  'folder-open', 'folder-plus', 'minus', 'inbox', 'mail-plus', 'chevron-right', 'external-link', 'chevron-left', 'calendar-days', 'shield-alert', 'archive-restore', 'search',
+  'bold', 'italic', 'underline', 'strikethrough', 'list', 'list-ordered', 'indent-decrease', 'indent-increase', 'link', 'remove-formatting', 'undo-2', 'redo-2', 'image',
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', 'lucide-static', 'icons');

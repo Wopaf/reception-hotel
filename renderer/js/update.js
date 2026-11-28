@@ -138,7 +138,7 @@
   App.extraSelftests = App.extraSelftests || [];
   App.extraSelftests.push(['mise à jour', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-    await App.go('settings');
+    await App.openSettings('updates');
     await App.call('update:simulate');
     await wait(200);
     if (App.$('#update-btn').hidden) throw new Error('pastille de mise à jour non affichée');

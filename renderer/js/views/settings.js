@@ -1,109 +1,71 @@
-/* Paramètres : boîtes mail, équipe, réglages généraux, données. */
+/* Paramètres, rangés par catégorie : général, affichage, équipe, boîtes mail, réponses, mises à jour, données. */
 (function () {
   const { esc } = App;
-
-  const HELP = {
-    gmail: `<b>Gmail :</b> la validation en deux étapes doit être activée sur le compte Google. Créez ensuite un <b>mot de passe d'application</b>
-      sur <a href="#" data-ext="https://myaccount.google.com/apppasswords">myaccount.google.com/apppasswords</a> et collez-le ici (16 lettres).
-      Pour Google Workspace, l'administrateur doit autoriser l'IMAP.`,
-    outlook: `<b>Outlook / Microsoft 365 :</b> Microsoft impose une connexion sécurisée (OAuth). Il faut un <b>ID d'application (client)</b> Microsoft,
-      obtenu une seule fois en inscrivant l'application dans Microsoft Entra (procédure dans le fichier README). Après avoir enregistré le compte,
-      cliquez sur « Se connecter à Microsoft ».`,
-    imap: `<b>Autre hébergeur :</b> renseignez le serveur IMAP fourni par votre hébergeur (ex. ssl0.ovh.net, imap.orange.fr, imap.ionos.fr), port 993.`,
-  };
-
-  async function editAccount(acc = {}) {
-    let provider = acc.provider || 'gmail';
-    const html = () => `
-      <div class="form">
-        <label class="field full"><span>Type de boîte</span><select name="provider">
-          <option value="gmail" ${provider === 'gmail' ? 'selected' : ''}>Gmail / Google Workspace</option>
-          <option value="outlook" ${provider === 'outlook' ? 'selected' : ''}>Outlook / Hotmail / Microsoft 365</option>
-          <option value="imap" ${provider === 'imap' ? 'selected' : ''}>Autre (IMAP)</option>
-        </select></label>
-        <div class="full small" style="background:var(--sand-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px;line-height:1.5" data-help>${HELP[provider]}</div>
-        <label class="field"><span>Nom affiché *</span><input type="text" name="label" value="${esc(acc.label || '')}" placeholder="Ex. : Réservations Gmail" required></label>
-        <label class="field"><span>Adresse e-mail *</span><input type="email" name="user" value="${esc(acc.user || '')}" required></label>
-        <div class="full form" data-pw style="padding:0">
-          <label class="field"><span>Mot de passe ${provider === 'gmail' ? 'd\'application' : ''}</span><input type="password" name="password" placeholder="${acc.hasPassword ? '•••••• (inchangé)' : ''}" autocomplete="new-password"></label>
-          <div></div>
-        </div>
-        <div class="full form" data-ms style="padding:0">
-          <label class="field"><span>ID d'application (client) Microsoft</span><input type="text" name="msClientId" value="${esc(acc.msClientId || '')}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"></label>
-          <label class="field"><span>Annuaire (tenant)</span><input type="text" name="msTenant" value="${esc(acc.msTenant || 'common')}"><span class="hint">Laissez « common » sauf indication contraire</span></label>
-        </div>
-        <div class="full form" data-imap style="padding:0">
-          <label class="field"><span>Serveur IMAP</span><input type="text" name="host" value="${esc(acc.host || '')}" placeholder="imap.exemple.fr"></label>
-          <label class="field"><span>Port</span><input type="number" name="port" value="${esc(acc.port || 993)}"></label>
-        </div>
-      </div>`;
-
-    return App.modal({
-      title: acc.id ? 'Modifier la boîte mail' : 'Ajouter une boîte mail', wide: true, html: html(),
-      onOpen(body) {
-        const apply = () => {
-          body.querySelector('[data-help]').innerHTML = HELP[provider];
-          body.querySelector('[data-pw]').hidden = provider === 'outlook';
-          body.querySelector('[data-ms]').hidden = provider !== 'outlook';
-          body.querySelector('[data-imap]').hidden = provider !== 'imap';
-        };
-        apply();
-        body.querySelector('[name=provider]').addEventListener('change', (e) => { provider = e.target.value; apply(); });
-        body.addEventListener('click', (e) => {
-          const a = e.target.closest('[data-ext]');
-          if (a) { e.preventDefault(); App.call('open:external', a.dataset.ext); }
-        });
-      },
-      async onSubmit(body) {
-        const get = (n) => body.querySelector(`[name=${n}]`).value.trim();
-        const data = { id: acc.id, provider, label: get('label'), user: get('user'), password: get('password') };
-        if (provider === 'outlook') Object.assign(data, { authType: 'oauth-ms', msClientId: get('msClientId'), msTenant: get('msTenant') || 'common' });
-        else data.authType = 'password';
-        if (provider === 'imap') Object.assign(data, { host: get('host'), port: Number(get('port')) || 993 });
-        if (!acc.hasPassword && provider !== 'outlook' && !data.password) throw new Error('Le mot de passe est obligatoire');
-        if (provider === 'imap' && !data.host) throw new Error('Le serveur IMAP est obligatoire');
-        if (provider === 'outlook' && !data.msClientId) throw new Error('L\'ID d\'application Microsoft est obligatoire (voir README)');
-        return App.call('accounts:save', data);
-      },
-    });
-  }
-
-  async function connectMicrosoft(acc) {
-    let res;
-    try {
-      res = await App.call('oauth:ms:start', acc.id);
-    } catch (err) {
-      return App.toast(err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''), 'error');
-    }
-    navigator.clipboard.writeText(res.userCode).catch(() => {});
-    App.modal({
-      title: 'Connexion à Microsoft', cancelLabel: 'Fermer',
-      html: `<p>Une page Microsoft vient de s'ouvrir dans votre navigateur.</p>
-        <p>Saisissez ce code (déjà copié, faites <span class="kbd">Ctrl</span>+<span class="kbd">V</span>) :</p>
-        <div style="font-size:30px;font-weight:700;letter-spacing:4px;text-align:center;margin:16px 0">${esc(res.userCode)}</div>
-        <p class="small muted">Connectez-vous ensuite avec <b>${esc(acc.user)}</b> et acceptez l'accès. Cette fenêtre se fermera toute seule.
-        Si la page ne s'est pas ouverte : <a href="#" data-ext="${esc(res.url)}">${esc(res.url)}</a></p>`,
-      onOpen(body, close) {
-        body.querySelector('[data-ext]').addEventListener('click', (e) => { e.preventDefault(); App.call('open:external', res.url); });
-        App.onOauthDone = (p) => {
-          if (p.id !== acc.id) return;
-          close(true);
-          App.onOauthDone = null;
-          if (p.ok) { App.toast('Compte Microsoft connecté', 'ok'); App.call('mail:sync'); } else App.toast('Échec : ' + p.error, 'error');
-          App.refreshIf('settings');
-        };
-      },
-    });
-  }
+  const state = { sec: 'general' };
+  const SECTIONS = [
+    ['general', 'Général', 'hotel', 'Hôtel, caisse, son'],
+    ['display', 'Affichage', 'eye', 'Taille de l’interface'],
+    ['team', 'Équipe', 'users', 'Membres, couleurs, thèmes'],
+    ['mailboxes', 'Boîtes mail', 'mail', 'Connexion et relève'],
+    ['replies', 'Réponses aux mails', 'reply', 'Signature, modèles, bannière'],
+    ['updates', 'Mises à jour', 'download', 'Version de l’application'],
+    ['data', 'Données', 'database', 'Sauvegardes'],
+  ];
+  // Ouvre Paramètres directement sur une catégorie (ex. « Équipe » depuis le menu « À la réception »).
+  App.openSettings = (sec) => { if (sec) state.sec = sec; return App.go('settings'); };
 
   App.register('settings', {
     title: 'Paramètres', icon: 'settings',
     async render(el) {
       await App.loadSettings();
       const s = App.settings;
+      const banner = await App.call('banner:get');
       el.innerHTML = `
-        <div data-upd-card>${App.updateCardHtml()}</div>
+        <div class="settings-layout">
+          <nav class="set-nav" data-set-nav>
+            ${SECTIONS.map(([id, label, icon, hint]) => `<button type="button" class="set-nav-item ${state.sec === id ? 'on' : ''}" data-sec-btn="${id}">${App.icon(icon)}<span class="grow"><b>${label}</b><span class="small">${hint}</span></span>${id === 'updates' ? '<span class="count" data-upd-dot></span>' : ''}</button>`).join('')}
+          </nav>
+          <div class="set-content">
+          <section class="set-section" data-sec="general" ${state.sec === 'general' ? '' : 'hidden'}>
+        <div class="card">
+          <div class="card-head"><h2>${App.icon('hotel')} Hôtel</h2></div>
+          <div class="form" data-autosave>
+            ${App.fieldHtml({ name: 'hotelName', label: 'Nom de l\'hôtel' }, s.hotelName)}
+            ${App.fieldHtml({ name: 'cashFloat', label: 'Fond de caisse (€)', type: 'number', step: '0.01', hint: 'Montant à laisser dans la caisse après chaque comptage' }, s.cashFloat)}
+            ${App.fieldHtml({ name: 'sound', label: 'Son pour les rappels', type: 'checkbox', full: true }, s.sound)}
+          </div>
+        </div>
+          </section>
+          <section class="set-section" data-sec="display" ${state.sec === 'display' ? '' : 'hidden'}>
+        <div class="card">
+          <div class="card-head"><h2>${App.icon('eye')} Affichage</h2></div>
+          <div class="row" style="flex-wrap:wrap;gap:14px">
+            <span>Taille de l'interface</span>
+            <div class="seg" data-zoom>${[[0.9, 'Très petite'], [0.95, 'Petite'], [1, 'Normale'], [1.05, 'Grande'], [1.1, 'Très grande']].map(([v, l]) =>
+              `<button type="button" class="seg-btn ${Math.abs((s.uiZoom || 1) - v) < 0.01 ? 'on' : ''}" data-z="${v}" title="${Math.round(v * 100)} %">${l}</button>`).join('')}</div>
+            <span class="small muted" data-zoom-pct>${Math.round((s.uiZoom || 1) * 100)} %</span>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">Agrandit ou réduit tout l'affichage (textes, boutons, listes). Raccourcis clavier : <span class="kbd">Ctrl</span> + <span class="kbd">+</span> pour agrandir, <span class="kbd">Ctrl</span> + <span class="kbd">−</span> pour réduire, <span class="kbd">Ctrl</span> + <span class="kbd">0</span> pour revenir à la normale.</p>
+        </div>
 
+          </section>
+          <section class="set-section" data-sec="team" ${state.sec === 'team' ? '' : 'hidden'}>
+        <div class="card">
+          <div class="card-head"><h2>${App.icon('users')} Équipe de réception</h2></div>
+          <div class="staff-list">${s.staff.map((n, i) => `
+            <div class="staff-row" data-staff="${i}">
+              <span class="who-avatar" style="${App.staffAvatarStyle(n)}">${esc(n.split(/[\s-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join(''))}</span>
+              <span class="grow"><b class="staff-name">${esc(n)}</b><span class="staff-theme">Thème ${esc(App.THEMES.find((t) => t.id === App.staffTheme(n))?.name || 'Classique')}</span></span>
+              <button class="btn btn-sm" data-edit-staff="${i}">${App.icon('pencil')} Modifier</button>
+              <button class="icon-btn" data-rm-staff="${i}" title="Retirer ${esc(n)} de l’équipe">${App.icon('trash-2')}</button>
+            </div>`).join('') || '<p class="muted small" style="margin:0">Aucun membre pour l’instant.</p>'}</div>
+          <input type="text" class="chip-input" style="margin-top:12px;width:260px" data-add-staff placeholder="+ ajouter un prénom (Entrée)">
+          <p class="small muted" style="margin:10px 0 0">Ces noms sont proposés dans « À la réception », la passation, les tâches… Ils permettent de savoir qui a fait quoi.
+            « Modifier » permet de changer le nom, la couleur du rond avec l'initiale et le thème de l'application de chaque personne.</p>
+        </div>
+
+          </section>
+          <section class="set-section" data-sec="mailboxes" ${state.sec === 'mailboxes' ? '' : 'hidden'}>
         <div class="card">
           <div class="card-head"><h2>${App.icon('mail')} Boîtes mail</h2><button class="btn btn-primary" data-add-acc>+ Ajouter une boîte</button></div>
           ${s.accounts.length ? s.accounts.map((a) => `
@@ -115,59 +77,149 @@
                 <div class="small ${a.lastError ? '' : 'muted'}" style="${a.lastError ? 'color:var(--danger)' : ''}">
                   ${a.lastError ? App.icon('triangle-alert') + ' ' + esc(a.lastError) : a.lastSync ? 'Dernière relève : ' + App.fmtDateTime(a.lastSync) : 'Jamais relevée'}</div>
               </div>
-              ${a.authType === 'oauth-ms' ? '<button class="btn btn-sm btn-primary" data-ms>Se connecter à Microsoft</button>' : ''}
               <button class="btn btn-sm" data-test>Tester</button>
-              <button class="btn btn-sm" data-edit>Modifier</button>
+              <button class="btn btn-sm" data-edit title="Refaire la connexion (mot de passe changé, session expirée…)">Reconnecter</button>
               <button class="btn btn-sm btn-danger" data-del>Retirer</button>
             </div>`).join('') : '<p class="muted">Aucune boîte connectée. Ajoutez la boîte Gmail et/ou Outlook de la réception.</p>'}
-          <p class="small muted" style="margin:10px 0 0">L'application ne fait que <b>lire</b> la boîte de réception : elle ne supprime, ne déplace et ne marque rien sur le serveur.
+          <p class="small muted" style="margin:10px 0 0">L'application lit la boîte de réception et ne la modifie que sur votre demande : <b>répondre</b>, <b>archiver</b>
+            ou <b>supprimer</b> (le mail va dans la corbeille de la boîte, il n'est jamais effacé définitivement).
             Les mots de passe sont chiffrés avec la protection de votre session Windows.</p>
         </div>
 
         <div class="card">
-          <div class="card-head"><h2>${App.icon('users')} Équipe de réception</h2></div>
-          <div class="chips">${s.staff.map((n, i) => `<span class="chip">${esc(n)}<button data-rm-staff="${i}">${App.icon('x')}</button></span>`).join('')}
-            <input type="text" class="chip-input" data-add-staff placeholder="+ ajouter un prénom (Entrée)"></div>
-          <p class="small muted" style="margin:10px 0 0">Ces noms sont proposés dans « À la réception », la passation, les tâches… Ils permettent de savoir qui a fait quoi.</p>
+          <div class="card-head"><h2>${App.icon('refresh-cw')} Relève des mails</h2></div>
+          <div class="form" data-autosave>
+            ${App.fieldHtml({ name: 'syncIntervalMin', label: 'Relever les mails toutes les … minutes', type: 'number' }, s.syncIntervalMin)}
+            ${App.fieldHtml({ name: 'daysBack', label: 'Récupérer les mails des … derniers jours', type: 'number', hint: 'À la première connexion et à chaque relève' }, s.daysBack)}
+            ${App.fieldHtml({ name: 'retentionDays', label: 'Oublier les mails traités après … jours', type: 'number', hint: 'Seulement dans l\'application, pas sur le serveur. Les dossiers clients gardent leur historique.' }, s.retentionDays)}
+          </div>
+        </div>
+          </section>
+          <section class="set-section" data-sec="replies" ${state.sec === 'replies' ? '' : 'hidden'}>
+        <div class="card">
+          <div class="card-head"><h2>${App.icon('notebook-pen')} Signature</h2></div>
+          <div class="form" data-autosave>
+            ${App.fieldHtml({ name: 'signature', label: 'Signature ajoutée aux réponses ({signature} dans les modèles)', type: 'textarea', rows: 4, placeholder: 'La réception\nHôtel …\n01 23 45 67 89' }, s.signature)}
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h2>${App.icon('file-text')} Modèles de réponses</h2><button class="btn" data-go-templates>${App.icon('arrow-right')} Ouvrir les modèles de réponses</button></div>
+          <p class="small muted" style="margin:0">Les textes prêts à l'emploi proposés quand on répond à un mail (confirmation, annulation, accès…). On peut les créer, les modifier et les classer par groupe.</p>
         </div>
 
         <div class="card">
-          <div class="card-head"><h2>${App.icon('hotel')} Réglages généraux</h2><button class="btn btn-primary" data-save-gen>Enregistrer</button></div>
-          <div class="form">
-            ${App.fieldHtml({ name: 'hotelName', label: 'Nom de l\'hôtel' }, s.hotelName)}
-            ${App.fieldHtml({ name: 'cashFloat', label: 'Fond de caisse (€)', type: 'number', step: '0.01' }, s.cashFloat)}
-            ${App.fieldHtml({ name: 'signature', label: 'Signature des modèles de réponse ({signature})', type: 'textarea', rows: 3, placeholder: 'La réception\nHôtel …\n01 23 45 67 89' }, s.signature)}
-            ${App.fieldHtml({ name: 'syncIntervalMin', label: 'Relever les mails toutes les … minutes', type: 'number' }, s.syncIntervalMin)}
-            ${App.fieldHtml({ name: 'daysBack', label: 'Récupérer les mails des … derniers jours', type: 'number', hint: 'À la première connexion et à chaque relève' }, s.daysBack)}
-            ${App.fieldHtml({ name: 'retentionDays', label: 'Oublier les mails traités après … jours', type: 'number', hint: 'Seulement dans l\'application, pas sur le serveur' }, s.retentionDays)}
-            ${App.fieldHtml({ name: 'sound', label: 'Son pour les rappels', type: 'checkbox' }, s.sound)}
+          <div class="card-head"><h2>${App.icon('mail')} Bannière des mails</h2>
+            <div class="row">
+              <button class="btn" data-banner-choose>${App.icon('download')} ${banner ? 'Changer l’image…' : 'Importer une image…'}</button>
+              ${banner ? `<button class="btn btn-danger" data-banner-remove>${App.icon('trash-2')} Retirer</button>` : ''}
+            </div>
           </div>
+          ${banner
+            ? `<div class="banner-preview"><img src="${banner}" alt="Bannière"></div>`
+            : '<div class="banner-preview empty">Aucune bannière pour l’instant.</div>'}
+          <p class="small muted" style="margin:10px 0 0">L'image est ajoutée sous le message de chaque réponse envoyée depuis l'application (on peut la décocher au moment d'envoyer).
+            Conseil : une image horizontale, par exemple 1200 × 300 pixels, au format PNG ou JPG. Elle s'affiche sur 600 pixels de large dans les mails.</p>
         </div>
 
+          </section>
+          <section class="set-section" data-sec="updates" ${state.sec === 'updates' ? '' : 'hidden'}>
+        <div data-upd-card>${App.updateCardHtml()}</div>
+          </section>
+          <section class="set-section" data-sec="data" ${state.sec === 'data' ? '' : 'hidden'}>
         <div class="card">
           <div class="card-head"><h2>${App.icon('database')} Données</h2></div>
           <p class="small muted" style="margin-top:0">Toutes les données sont enregistrées sur ce PC. Une copie de sauvegarde est faite automatiquement chaque jour (30 jours conservés).</p>
           <div class="row"><button class="btn" data-export>Exporter une sauvegarde…</button><button class="btn" data-folder>Ouvrir le dossier des données</button></div>
+        </div>
+          </section>
+          </div>
         </div>`;
       bind(el);
     },
   });
 
+  // ---------- Fenêtre « Modifier » d'un membre : nom, couleur, thème ----------
+  async function editMember(name) {
+    const s = App.settings;
+    let color = App.staffColor(name) || App.STAFF_COLORS[0];
+    let theme = App.staffTheme(name);
+    const initials = (n) => String(n || '?').split(/[\s-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+    const ok = await App.modal({
+      title: `Modifier ${name}`, wide: true,
+      html: `
+        <div class="form">
+          <label class="field full"><span>Prénom / nom</span><input type="text" data-m-name value="${esc(name)}" required></label>
+          <div class="field full"><span>Couleur de la photo de profil</span>
+            <div class="row" style="gap:14px">
+              <span class="who-avatar" data-m-avatar style="background:${color};color:${App.textOn(color)}">${esc(initials(name))}</span>
+              <div class="swatches" data-m-swatches>
+                ${App.STAFF_COLORS.map((c) => `<button type="button" class="swatch ${c === color ? 'on' : ''}" data-color="${c}" style="background:${c}" title="Choisir cette couleur"></button>`).join('')}
+                <label class="swatch swatch-custom ${!App.STAFF_COLORS.includes(color) ? 'on' : ''}" title="Autre couleur…" style="${!App.STAFF_COLORS.includes(color) ? `background:${color}` : ''}">+<input type="color" data-color-custom value="${color}"></label>
+              </div>
+            </div>
+          </div>
+          <div class="field full"><span>Thème de l'application</span>
+            <div class="theme-grid" data-m-themes>
+              ${App.THEMES.map((t) => `<button type="button" class="theme-card ${t.id === theme ? 'on' : ''}" data-theme-id="${t.id}">${App.themePreviewHtml(t)}<b>${esc(t.name)}</b><span class="small">${esc(t.desc)}</span></button>`).join('')}
+            </div>
+            <span class="hint">Le thème s'applique quand ${esc(name)} est choisi dans « À la réception ».</span>
+          </div>
+        </div>`,
+      onOpen(body) {
+        const avatar = body.querySelector('[data-m-avatar]');
+        const paint = () => {
+          avatar.style.background = color; avatar.style.color = App.textOn(color);
+          body.querySelectorAll('[data-color]').forEach((b) => b.classList.toggle('on', b.dataset.color === color));
+          const custom = body.querySelector('.swatch-custom');
+          custom.classList.toggle('on', !App.STAFF_COLORS.includes(color));
+          custom.style.background = App.STAFF_COLORS.includes(color) ? '' : color;
+        };
+        body.querySelector('[data-m-name]').addEventListener('input', (e) => { avatar.textContent = initials(e.target.value); });
+        body.querySelector('[data-m-swatches]').addEventListener('click', (e) => { const b = e.target.closest('[data-color]'); if (b) { color = b.dataset.color; paint(); } });
+        body.querySelector('[data-color-custom]').addEventListener('input', (e) => { color = e.target.value; paint(); });
+        body.querySelector('[data-m-themes]').addEventListener('click', (e) => {
+          const b = e.target.closest('[data-theme-id]');
+          if (!b) return;
+          theme = b.dataset.themeId;
+          body.querySelectorAll('[data-theme-id]').forEach((x) => x.classList.toggle('on', x === b));
+        });
+      },
+      async onSubmit(body) {
+        const newName = body.querySelector('[data-m-name]').value.trim();
+        if (newName !== name && s.staff.includes(newName)) { App.toast(`« ${newName} » fait déjà partie de l’équipe`, 'error'); return false; }
+        if (newName !== name) await App.call('staff:rename', name, newName);
+        await App.loadSettings();
+        await App.saveSettings({
+          staffColors: { ...(App.settings.staffColors || {}), [newName]: color },
+          staffThemes: { ...(App.settings.staffThemes || {}), [newName]: theme },
+        });
+        return true;
+      },
+    });
+    if (ok) { App.renderWho(); App.toast('Modifications enregistrées', 'ok'); App.refresh(); }
+  }
+
   function bind(el) {
     const s = App.settings;
     App.bindUpdateCard(el.querySelector('[data-upd-card]'));
-    el.querySelector('[data-add-acc]').addEventListener('click', async () => {
-      const acc = await editAccount();
-      if (!acc) return;
-      App.toast('Boîte enregistrée', 'ok');
-      await App.refresh();
-      if (acc.authType === 'oauth-ms') connectMicrosoft(acc);
-      else App.syncNow();
+    el.querySelector('[data-banner-choose]').addEventListener('click', async () => {
+      try {
+        if (await App.call('banner:choose')) { App.toast('Bannière enregistrée', 'ok'); App.refresh(); }
+      } catch (err) { App.toast(err.message, 'error'); }
     });
+    el.querySelector('[data-banner-remove]')?.addEventListener('click', async () => {
+      if (!(await App.confirm('Retirer la bannière ? Les prochains mails seront envoyés sans image.', 'Retirer'))) return;
+      await App.call('banner:remove');
+      App.refresh();
+    });
+    el.querySelector('[data-zoom]').addEventListener('click', async (e) => {
+      const b = e.target.closest('[data-z]');
+      if (b) await App.call('ui:zoom', Number(b.dataset.z));
+    });
+    el.querySelector('[data-add-acc]').addEventListener('click', () => App.openMailWizard());
     el.querySelectorAll('[data-acc]').forEach((line) => {
       const acc = s.accounts.find((a) => a.id === line.dataset.acc);
-      line.querySelector('[data-edit]').addEventListener('click', async () => { if (await editAccount(acc)) App.refresh(); });
-      line.querySelector('[data-ms]')?.addEventListener('click', () => connectMicrosoft(acc));
+      line.querySelector('[data-edit]').addEventListener('click', () => App.openMailWizard(acc.user));
       line.querySelector('[data-del]').addEventListener('click', async () => {
         if (!(await App.confirm(`Retirer la boîte « ${acc.label} » ? Ses mails et leur suivi seront effacés de l'application (pas du serveur).`, 'Retirer'))) return;
         await App.call('accounts:remove', acc.id);
@@ -189,35 +241,119 @@
       if (e.key !== 'Enter') return;
       const name = staffInput.value.trim();
       if (!name || s.staff.includes(name)) return;
-      await App.saveSettings({ staff: [...s.staff, name] });
+      // Nouvelle personne : première couleur pas encore prise.
+      const taken = new Set(Object.values(s.staffColors || {}));
+      const color = App.STAFF_COLORS.find((c) => !taken.has(c)) || App.STAFF_COLORS[s.staff.length % App.STAFF_COLORS.length];
+      await App.saveSettings({ staff: [...s.staff, name], staffColors: { ...(s.staffColors || {}), [name]: color } });
       App.renderWho();
       await App.refresh();
       App.$('#view [data-add-staff]')?.focus();
     });
     el.querySelectorAll('[data-rm-staff]').forEach((b) => b.addEventListener('click', async () => {
-      await App.saveSettings({ staff: s.staff.filter((_, i) => i !== Number(b.dataset.rmStaff)) });
+      const name = s.staff[Number(b.dataset.rmStaff)];
+      if (!(await App.confirm(`Retirer ${name} de l’équipe ?`, 'Retirer'))) return;
+      const colors = { ...(s.staffColors || {}) };
+      delete colors[name];
+      await App.saveSettings({ staff: s.staff.filter((x) => x !== name), staffColors: colors });
       App.renderWho();
       App.refresh();
     }));
+    el.querySelectorAll('[data-edit-staff]').forEach((b) => b.addEventListener('click', () => editMember(s.staff[Number(b.dataset.editStaff)])));
+    el.querySelector('[data-go-templates]').addEventListener('click', () => App.go('templates'));
 
-    el.querySelector('[data-save-gen]').addEventListener('click', async () => {
-      const fields = [
-        { name: 'hotelName' }, { name: 'signature' }, { name: 'cashFloat', type: 'number' }, { name: 'syncIntervalMin', type: 'number' },
-        { name: 'daysBack', type: 'number' }, { name: 'retentionDays', type: 'number' }, { name: 'sound', type: 'checkbox' },
-      ];
-      const v = App.readForm(el, fields);
-      v.syncIntervalMin = Math.max(1, v.syncIntervalMin || 5);
-      v.daysBack = Math.min(365, Math.max(1, v.daysBack || 30));
-      v.retentionDays = Math.max(7, v.retentionDays || 120);
-      v.cashFloat = v.cashFloat || 0;
-      await App.saveSettings(v);
-      App.$('#hotel-name').textContent = v.hotelName || 'Réception';
-      App.toast('Réglages enregistrés', 'ok');
+    // Réglages enregistrés automatiquement dès qu'on modifie un champ.
+    const GEN = [
+      { name: 'hotelName' }, { name: 'signature' }, { name: 'cashFloat', type: 'number' }, { name: 'syncIntervalMin', type: 'number' },
+      { name: 'daysBack', type: 'number' }, { name: 'retentionDays', type: 'number' }, { name: 'sound', type: 'checkbox' },
+    ];
+    el.querySelectorAll('[data-autosave]').forEach((box) => box.addEventListener('change', async (e) => {
+      const f = GEN.find((x) => x.name === e.target.name);
+      if (!f) return;
+      let v = App.readForm(box, [f])[f.name];
+      if (f.name === 'syncIntervalMin') v = Math.max(1, v || 5);
+      if (f.name === 'daysBack') v = Math.min(365, Math.max(1, v || 30));
+      if (f.name === 'retentionDays') v = Math.max(7, v || 120);
+      if (f.name === 'cashFloat') v = v || 0;
+      if (f.type === 'number') e.target.value = v;
+      await App.saveSettings({ [f.name]: v });
+      App.toast('Réglage enregistré', 'ok');
+    }));
+    el.querySelector('[data-set-nav]').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-sec-btn]');
+      if (!b) return;
+      state.sec = b.dataset.secBtn;
+      el.querySelectorAll('[data-sec-btn]').forEach((x) => x.classList.toggle('on', x === b));
+      el.querySelectorAll('[data-sec]').forEach((x) => { x.hidden = x.dataset.sec !== state.sec; });
+      App.$('#view').scrollTop = 0;
     });
+    const updDot = el.querySelector('[data-upd-dot]');
+    if (updDot) updDot.textContent = App.$('#count-settings')?.textContent || '';
     el.querySelector('[data-export]').addEventListener('click', async () => {
       const p = await App.call('data:export');
       if (p) App.toast('Sauvegarde exportée : ' + p, 'ok');
     });
     el.querySelector('[data-folder]').addEventListener('click', () => App.call('data:folder'));
   }
+})();
+
+/* Test automatique : réglage de la taille de l'interface. */
+(function () {
+  App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['taille de l’interface', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.openSettings('display');
+    if (App.$('#view [data-z="1.5"]')) throw new Error('la taille « Énorme » existe encore');
+    const before = window.innerWidth;
+    App.$('#view [data-z="1.1"]').click();
+    await wait(300);
+    if ((await App.call('settings:get')).uiZoom !== 1.1) throw new Error('réglage non enregistré');
+    if (!(window.innerWidth < before * 0.95)) throw new Error(`l’affichage n’a pas grossi (${before} → ${window.innerWidth})`);
+    if (!App.$('#view [data-z="1.1"].on')) throw new Error('le bouton choisi n’est pas en surbrillance');
+    console.log('SHOT zoom');
+    await wait(400);
+    App.$('#view [data-z="1"]').click();
+    await wait(300);
+  }]);
+  App.extraSelftests.push(['couleur des membres de l’équipe', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.openSettings('team');
+    if (App.$('#view [data-go-templates]') === null) throw new Error('lien vers les modèles de réponses absent');
+    const me = App.me();
+    const i = App.settings.staff.indexOf(me);
+    if (App.$('#view .staff-row .swatch')) throw new Error('les couleurs sont encore affichées dans la liste');
+    App.$(`#view [data-edit-staff="${i}"]`).click();
+    await wait(250);
+    App.$('.modal [data-color="#a83279"]').click();
+    App.$('.modal [data-theme-id="dynamic"]').click();
+    App.$('.modal [data-m-name]').value = me + ' B.';
+    console.log('SHOT staff-edit');
+    await wait(400);
+    App.$('.modal [type=submit]').click();
+    await wait(500);
+    const st = await App.call('settings:get');
+    if (st.currentUser !== me + ' B.' || !st.staff.includes(me + ' B.')) throw new Error('le nom n’est pas changé');
+    if (st.staffColors[me + ' B.'] !== '#a83279') throw new Error('couleur non enregistrée');
+    if (getComputedStyle(App.$('#who-avatar')).backgroundColor !== 'rgb(168, 50, 121)') throw new Error('la couleur n’apparaît pas dans le rond « À la réception »');
+    if (document.documentElement.dataset.theme !== 'dynamic') throw new Error('le thème n’est pas appliqué');
+    console.log('SHOT theme-dynamic');
+    await wait(400);
+    for (const t of ['pastel', 'sage', 'terracotta']) { App.applyTheme(t); await App.go('dashboard'); await wait(200); console.log('SHOT theme-' + t); await wait(400); }
+    App.applyTheme();
+    await App.openSettings('team');
+    // Réglage enregistré automatiquement (sans bouton « Enregistrer »).
+    await App.openSettings('general');
+    const hn = App.$('#view [name="hotelName"]');
+    hn.value = 'Hôtel Test';
+    hn.dispatchEvent(new Event('change', { bubbles: true }));
+    await wait(300);
+    if ((await App.call('settings:get')).hotelName !== 'Hôtel Test') throw new Error('le nom de l’hôtel n’est pas enregistré automatiquement');
+    console.log('SHOT settings-general');
+    await wait(400);
+    App.$('#view [data-sec-btn="replies"]').click();
+    if (App.$('#view [data-sec="replies"]').hidden) throw new Error('la catégorie ne s’affiche pas');
+    App.$('#view [data-go-templates]').click();
+    await wait(300);
+    if (App.current !== 'templates') throw new Error('le lien n’ouvre pas les modèles de réponses');
+    if (App.$('.nav-item[data-view="templates"]')) throw new Error('Modèles de réponses est encore dans le menu');
+  }]);
 })();

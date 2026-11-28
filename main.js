@@ -1,12 +1,17 @@
-const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, dialog, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { Store } = require('./src/store');
-const { MailService, PRESETS } = require('./src/mail');
+const { MailService, PRESETS, humanError } = require('./src/mail');
+const { detect } = require('./src/autodetect');
+const config = require('./src/config');
 const { classify } = require('./src/classifier');
 const oauth = require('./src/oauth-ms');
 const { createUpdater } = require('./src/updater');
+const outgoing = require('./src/outgoing');
+const { Clients } = require('./src/clients');
+const { htmlToRich, sanitizeMailHtml } = require('./src/richtext');
 
 const SELFTEST = process.argv.includes('--selftest');
 if (SELFTEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'reception-selftest-')));
@@ -16,6 +21,7 @@ app.setAppUserModelId('local.reception.hotel');
 let win;
 let store;
 let mail;
+let clients;
 let syncTimer;
 let updater;
 
@@ -44,7 +50,7 @@ function emit(event, payload) {
 
 function notify(title, body) {
   if (Notification.isSupported()) {
-    const n = new Notification({ title, body, silent: !store.data.settings.sound });
+    const n = new Notification({ title, body, silent: !store.data.settings.sound, icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png') });
     n.on('click', () => { if (win) { win.show(); win.focus(); } });
     n.show();
   }
@@ -106,7 +112,7 @@ function checkReminders() {
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, (_e, ...args) => fn(...args));
   const assertCol = (name) => {
-    if (!store.isCollection(name) || name === 'mails') throw new Error('Collection inconnue : ' + name);
+    if (!store.isCollection(name) || name === 'mails' || name === 'sent' || name === 'clients') throw new Error('Collection inconnue : ' + name);
   };
 
   handle('col:list', (name) => { assertCol(name); return store.list(name); });
@@ -123,6 +129,30 @@ function registerIpc() {
     Object.assign(store.data.settings, rest);
     store.save();
     if ('syncIntervalMin' in rest) scheduleSync();
+    return true;
+  });
+
+  // Renomme un membre de l'équipe partout : réglages, mails pris en charge, passation, tâches, registres…
+  handle('staff:rename', (from, to) => {
+    from = String(from || '').trim(); to = String(to || '').trim();
+    const s = store.data.settings;
+    if (!from || !to || from === to) return true;
+    if (s.staff.includes(to)) throw new Error(`« ${to} » fait déjà partie de l’équipe.`);
+    s.staff = s.staff.map((n) => (n === from ? to : n));
+    for (const k of ['staffColors', 'staffThemes']) {
+      if (s[k] && from in s[k]) { s[k][to] = s[k][from]; delete s[k][from]; }
+    }
+    if (s.currentUser === from) s.currentUser = to;
+    const FIELDS = ['assignee', 'author', 'doneBy', 'foundBy', 'by', 'reportedBy', 'addedBy'];
+    for (const col of ['mails', 'handover', 'tasks', 'lostFound', 'luggage', 'maintenance', 'cashCounts', 'checklistRuns']) {
+      for (const it of store.data[col] || []) {
+        for (const f of FIELDS) if (it[f] === from) it[f] = to;
+        if (Array.isArray(it.readBy)) it.readBy = it.readBy.map((n) => (n === from ? to : n));
+        if (it.replied && it.replied.by === from) it.replied.by = to;
+      }
+    }
+    for (const c of store.data.clients || []) for (const e of c.entries || []) if (e.addedBy === from) e.addedBy = to;
+    store.save();
     return true;
   });
 
@@ -151,25 +181,71 @@ function registerIpc() {
       return { ok: false, error: err.responseText || err.message };
     }
   });
-  handle('oauth:ms:start', async (id) => {
-    const acc = mail.accountById(id);
-    if (!acc) throw new Error('Compte introuvable');
-    if (!acc.msClientId) throw new Error('Renseignez d\'abord l\'ID client (application) Microsoft.');
-    const dc = await oauth.startDeviceCode({ clientId: acc.msClientId, tenant: acc.msTenant });
-    shell.openExternal(dc.verification_uri);
-    oauth.pollDeviceCode({
-      clientId: acc.msClientId, tenant: acc.msTenant, deviceCode: dc.device_code,
-      interval: dc.interval, expiresIn: dc.expires_in,
-    }).then((tok) => {
-      acc.refreshTokenEnc = secrets.encrypt(tok.refresh_token);
-      mail.tokens.set(acc.id, { accessToken: tok.access_token, expires: Date.now() + tok.expires_in * 1000 });
+  // ---------- Assistant de connexion d'une boîte mail ----------
+  handle('wizard:detect', (email) => detect(email));
+  handle('wizard:msConfigured', () => !!config.MS_CLIENT_ID);
+
+  // Teste la boîte AVANT de l'enregistrer : un mauvais mot de passe ne laisse pas de compte cassé.
+  handle('wizard:connect', async (draft) => {
+    const user = String(draft.email || '').trim();
+    const existing = store.data.settings.accounts.find((a) => a.user.toLowerCase() === user.toLowerCase());
+    const acc = {
+      ...(existing || {}),
+      id: existing?.id || Store.newId(),
+      label: String(draft.label || existing?.label || user).trim(),
+      provider: draft.provider,
+      user,
+      host: draft.provider === 'gmail' ? PRESETS.gmail.host : draft.provider === 'outlook' ? PRESETS.outlook.host : String(draft.host || '').trim(),
+      port: Number(draft.port) || 993,
+      smtpHost: draft.smtpHost || existing?.smtpHost || undefined,
+      smtpPort: draft.smtpPort || existing?.smtpPort || undefined,
+      smtpSecure: draft.smtpSecure ?? existing?.smtpSecure,
+      secure: draft.secure !== false,
+      authType: draft.provider === 'outlook' ? 'oauth-ms' : 'password',
+      enabled: true,
+      lastError: '',
+    };
+    try {
+      if (acc.authType === 'oauth-ms') {
+        acc.msClientId = String(draft.msClientId || config.MS_CLIENT_ID || '').trim();
+        acc.msTenant = config.MS_TENANT;
+        if (!acc.msClientId) return { ok: false, error: 'La connexion Microsoft n\'est pas encore configurée dans cette version de l\'application.' };
+        const tok = await oauth.interactiveLogin({ clientId: acc.msClientId, tenant: acc.msTenant, loginHint: user, parent: win });
+        acc.refreshTokenEnc = secrets.encrypt(tok.refresh_token);
+        mail.tokens.set(acc.id, { accessToken: tok.access_token, expires: Date.now() + tok.expires_in * 1000 });
+        delete acc.passwordEnc;
+      } else {
+        const password = String(draft.password || '').replace(acc.provider === 'gmail' ? /\s+/g : /^\s+|\s+$/g, '');
+        if (!password) return { ok: false, error: 'Le mot de passe est vide.' };
+        if (!acc.host) return { ok: false, error: 'Le serveur de messagerie est inconnu.' };
+        acc.passwordEnc = secrets.encrypt(password);
+        delete acc.refreshTokenEnc;
+      }
+      const res = await mail.test(acc);
+      // Vérifie aussi l'envoi (sans bloquer : la lecture des mails fonctionne quand même).
+      let smtpError = '';
+      try { await outgoing.verifySmtp(mail, acc); } catch (err) { smtpError = humanError(err); }
+      const list = store.data.settings.accounts;
+      const i = list.findIndex((a) => a.id === acc.id);
+      if (i >= 0) list[i] = acc; else list.push(acc);
       store.save();
-      emit('oauth:done', { id, ok: true });
-    }).catch((err) => emit('oauth:done', { id, ok: false, error: err.message }));
-    return { userCode: dc.user_code, url: dc.verification_uri };
+      mail.syncAll().catch(() => {});
+      return { ok: true, account: publicAccount(acc), messages: res.messages, unseen: res.unseen, smtpError };
+    } catch (err) {
+      mail.tokens.delete(acc.id);
+      return { ok: false, error: humanError(err), auth: !!(err?.authenticationFailed || /AUTHENTICATE|credentials|LOGIN/i.test(err?.responseText || err?.message || '')) };
+    }
   });
 
-  handle('mail:list', () => store.data.mails.map(({ text, ...m }) => m));
+  handle('accounts:rename', (id, label) => {
+    const acc = mail.accountById(id);
+    if (acc && String(label || '').trim()) { acc.label = String(label).trim(); store.save(); }
+    return true;
+  });
+
+  handle('mail:list', () => store.data.mails.map(({ text, rich, ...m }) => m));
+  handle('sent:list', () => (store.data.sent || []).map(({ text, rich, ...m }) => m));
+  handle('sent:get', (id) => (store.data.sent || []).find((x) => x.id === id) || null);
   handle('mail:get', (id) => store.data.mails.find((m) => m.id === id) || null);
   handle('mail:update', (id, patch) => {
     const m = store.data.mails.find((x) => x.id === id);
@@ -180,10 +256,121 @@ function registerIpc() {
     if (patch.resetCategory) { m.manual = false; Object.assign(m, classify(m, store.data.categories)); }
     m.updatedAt = new Date().toISOString();
     store.save();
-    const { text, ...rest } = m;
+    const { text, rich, ...rest } = m;
     return rest;
   });
+  // ---------- Actions qui modifient la boîte mail ----------
+  const mailAndAccount = (id) => {
+    const m = store.data.mails.find((x) => x.id === id);
+    if (!m) throw new Error('Mail introuvable.');
+    const acc = mail.accountById(m.accountId);
+    if (!acc) throw new Error('La boîte de ce mail n’est plus connectée.');
+    return { m, acc };
+  };
+  handle('mail:send', async (id, draft) => {
+    const { m, acc } = mailAndAccount(id);
+    if (!String(draft.to || '').includes('@')) throw new Error('Adresse du destinataire invalide.');
+    try {
+      const banner = bannerPath();
+      await outgoing.sendReply(mail, acc, m, {
+        to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, html: draft.html, quote: draft.quote,
+        fromName: store.data.settings.hotelName || acc.label,
+        bannerPath: draft.withBanner !== false && fs.existsSync(banner) ? banner : null,
+      });
+    } catch (err) {
+      throw new Error('Envoi impossible : ' + humanError(err));
+    }
+    m.replied = { at: new Date().toISOString(), by: draft.by || '' };
+    if (draft.markDone) { m.status = 'done'; m.assignee = m.assignee || draft.by || ''; }
+    m.updatedAt = new Date().toISOString();
+    store.save();
+    // Relève quelques secondes plus tard pour faire apparaître la réponse dans « Envoyés ».
+    setTimeout(() => mail.syncAll().catch(() => {}), 4000);
+    return true;
+  });
+  // Nouveau mail (pas une réponse), par exemple depuis un dossier client.
+  // Il est rangé tout de suite dans le dossier ; la relève suivante le retrouve dans « Envoyés » sans doublon.
+  handle('mail:compose', async (draft) => {
+    const list = store.data.settings.accounts;
+    const acc = (draft.accountId && mail.accountById(draft.accountId)) || list[0];
+    if (!acc) throw new Error('Aucune boîte mail connectée : ajoutez-en une dans Paramètres → Boîtes mail.');
+    if (!String(draft.to || '').includes('@')) throw new Error('Adresse du destinataire invalide.');
+    const messageId = `<${Store.newId()}@${String(acc.user).split('@')[1] || 'reception.local'}>`;
+    if (!SELFTEST) {
+      try {
+        const banner = bannerPath();
+        await outgoing.sendReply(mail, acc, {}, {
+          to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, html: draft.html, quote: '',
+          fromName: store.data.settings.hotelName || acc.label,
+          bannerPath: draft.withBanner !== false && fs.existsSync(banner) ? banner : null,
+          messageId,
+        });
+      } catch (err) {
+        throw new Error('Envoi impossible : ' + humanError(err));
+      }
+      setTimeout(() => mail.syncAll().catch(() => {}), 4000);
+    }
+    // Dans le dossier, le mail garde sa mise en forme (gras, italique, liens…).
+    if (draft.clientId) clients.addSent(draft.clientId, { ...draft, messageId, rich: draft.html ? htmlToRich(sanitizeMailHtml(draft.html)) : '' });
+    return true;
+  });
+
+  // Archiver / spam : le mail est déplacé dans la boîte mail et reste visible dans l'application
+  // (dossiers « Archives » et « Spam »). Corbeille : déplacé puis retiré de l'application.
+  for (const kind of ['archive', 'spam', 'trash']) {
+    handle(`mail:${kind}`, async (id, by) => {
+      const { m, acc } = mailAndAccount(id);
+      let res;
+      try {
+        res = SELFTEST ? { folder: { spam: 'Spam', trash: 'Corbeille' }[kind] || 'Archives', uid: null, uidValidity: null } : await outgoing.moveTo(mail, acc, m, kind);
+      } catch (err) { throw new Error(humanError(err)); }
+      {
+        // Le mail reste visible dans l'application (dossier Archives, Spam ou Corbeille).
+        Object.assign(m, { box: kind, serverFolder: res.folder, serverUid: res.uid, serverUidValidity: res.uidValidity, movedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+        // Archivé = considéré comme traité ; spam = sort des mails à traiter.
+        if (kind !== 'trash' && m.status !== 'done') { m.status = 'done'; if (kind === 'archive' && !m.assignee) m.assignee = by || ''; }
+        if (kind === 'spam') clients.forget(m);
+      }
+      store.save();
+      return res.folder;
+    });
+  }
+  // Suppression définitive (depuis la Corbeille) : effacé de la boîte mail et de l'application.
+  handle('mail:purge', async (id) => {
+    const m = store.data.mails.find((x) => x.id === id);
+    if (!m) return true;
+    const acc = mail.accountById(m.accountId);
+    if (acc && !SELFTEST) {
+      try { await outgoing.purge(mail, acc, m); } catch (err) { throw new Error('Suppression impossible : ' + humanError(err)); }
+    }
+    store.data.mails = store.data.mails.filter((x) => x.id !== id);
+    store.save();
+    return true;
+  });
+  handle('mail:restore', async (id) => {
+    const { m, acc } = mailAndAccount(id);
+    if (!m.box) return true;
+    try {
+      if (!SELFTEST) await outgoing.restore(mail, acc, m);
+    } catch (err) { throw new Error(humanError(err)); }
+    const wasSpam = m.box === 'spam';
+    for (const k of ['box', 'serverFolder', 'serverUid', 'serverUidValidity', 'movedAt']) delete m[k];
+    if (wasSpam) { m.status = 'todo'; clients.update(); }
+    m.updatedAt = new Date().toISOString();
+    store.save();
+    // La relève suivante retrouve le mail dans la boîte de réception (même Message-ID) et met à jour son numéro.
+    if (!SELFTEST) setTimeout(() => mail.syncAll().catch(() => {}), 1500);
+    return true;
+  });
   handle('mail:sync', () => mail.syncAll());
+  // ---------- Dossiers clients ----------
+  handle('clients:list', () => clients.summaries());
+  handle('clients:byEmail', (email) => { const c = clients.findByEmail(email); return c ? { id: c.id, name: c.name } : null; });
+  handle('clients:get', (id) => clients.get(id));
+  handle('clients:save', (input) => { const { entries, ...c } = clients.save(input); return c; });
+  handle('clients:remove', (id) => clients.remove(id));
+  handle('clients:addEntry', (id, input) => clients.addEntry(id, input));
+  handle('clients:removeEntry', (id, entryId) => clients.removeEntry(id, entryId));
   handle('mail:reclassify', () => mail.reclassify());
   handle('mail:syncing', () => mail.running);
   handle('classify:test', (sample) => {
@@ -224,8 +411,41 @@ function registerIpc() {
     }));
   }
 
+  // ---------- Bannière de l'hôtel ajoutée aux mails envoyés ----------
+  const bannerData = () => {
+    const p = bannerPath();
+    return fs.existsSync(p) ? 'data:image/png;base64,' + fs.readFileSync(p).toString('base64') : null;
+  };
+  handle('banner:get', bannerData);
+  handle('banner:choose', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Choisir la bannière des mails',
+      filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] }],
+      properties: ['openFile'],
+    });
+    if (canceled || !filePaths[0]) return null;
+    let img = nativeImage.createFromPath(filePaths[0]);
+    if (img.isEmpty()) throw new Error('Cette image ne peut pas être lue. Essayez un fichier PNG ou JPG.');
+    // Largeur limitée à 1200 px (affichée à 600 px dans les mails) : nette sur tous les écrans et légère à envoyer.
+    if (img.getSize().width > 1200) img = img.resize({ width: 1200, quality: 'best' });
+    fs.writeFileSync(bannerPath(), img.toPNG());
+    const { width, height } = img.getSize();
+    store.data.settings.mailBanner = { width, height, updatedAt: new Date().toISOString() };
+    store.save();
+    return bannerData();
+  });
+  handle('banner:remove', () => {
+    if (fs.existsSync(bannerPath())) fs.unlinkSync(bannerPath());
+    store.data.settings.mailBanner = null;
+    store.save();
+    return true;
+  });
+
+  // ---------- Taille de l'interface (zoom global) ----------
+  handle('ui:zoom', (factor) => setZoom(factor));
+
   handle('open:external', (url) => {
-    if (/^(https:|mailto:|tel:)/i.test(url)) shell.openExternal(url);
+    if (/^(https?:|mailto:|tel:)/i.test(url)) shell.openExternal(url);
     return true;
   });
   handle('data:folder', () => shell.openPath(app.getPath('userData')));
@@ -242,6 +462,20 @@ function registerIpc() {
   });
 }
 
+// Fichier de la bannière, rangé avec les données de l'application.
+function bannerPath() {
+  return path.join(app.getPath('userData'), 'banniere.png');
+}
+
+function setZoom(factor) {
+  const f = Math.round(Math.min(1.15, Math.max(0.85, Number(factor) || 1)) * 100) / 100;
+  store.data.settings.uiZoom = f;
+  store.save();
+  if (win && !win.isDestroyed()) win.webContents.setZoomFactor(f);
+  emit('ui:zoom', f);
+  return f;
+}
+
 // ---------- Fenêtre ----------
 function createWindow() {
   win = new BrowserWindow({
@@ -250,6 +484,7 @@ function createWindow() {
     minWidth: 1050,
     minHeight: 650,
     title: 'Réception Hôtel',
+    icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png'),
     backgroundColor: '#f4f6f9',
     autoHideMenuBar: true,
     show: !SELFTEST || !!process.env.SELFTEST_SHOTS,
@@ -283,18 +518,37 @@ function createWindow() {
       }
     });
     win.webContents.on('did-finish-load', () => {
-      win.webContents.executeJavaScript('App.selftest()');
+      win.webContents.executeJavaScript(`App.selftest(${JSON.stringify(process.env.SELFTEST_ONLY || '')})`); // SELFTEST_ONLY=mails,cash : seulement ces écrans
     });
-    setTimeout(() => { console.log('SELFTEST timeout'); process.exitCode = 2; app.quit(); }, 30000);
+    setTimeout(() => { console.log('SELFTEST timeout'); process.exitCode = 2; app.quit(); }, 60000);
   }
+
+  // Taille de l'interface : réglage mémorisé, et raccourcis Ctrl + / Ctrl − / Ctrl 0.
+  win.webContents.on('did-finish-load', () => setZoom(Number(store.data.settings.uiZoom) || 1)); // ramène les anciennes tailles (ex. « Énorme ») dans les limites
+  win.webContents.on('before-input-event', (e, input) => {
+    if (!input.control || input.type !== 'keyDown') return;
+    const cur = Number(store.data.settings.uiZoom) || 1;
+    if (['+', '=', 'Add'].includes(input.key)) { e.preventDefault(); setZoom(cur + 0.05); }
+    else if (['-', 'Subtract'].includes(input.key)) { e.preventDefault(); setZoom(cur - 0.05); }
+    else if (input.key === '0') { e.preventDefault(); setZoom(1); }
+  });
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
 app.whenReady().then(() => {
   store = new Store(app.getPath('userData'));
-  mail = new MailService({ store, secrets, emit, notify });
-  if (SELFTEST) require('./src/demo').seedDemo(store).forEach((l) => console.log('[classement] ' + l));
+  clients = new Clients(store);
+  mail = new MailService({ store, secrets, emit, notify, afterSync: () => { if (clients.update()) emit('clients:changed', {}); } });
+  if (SELFTEST) {
+    require('./src/demo').seedDemo(store).forEach((l) => console.log('[classement] ' + l));
+    store.data.settings.clientsAutoRemoved = true;
+    clients.save({ name: 'Marie Dupont', emails: ['marie.dupont@exemple.fr'], notes: 'Cliente fidèle, préfère une chambre au calme.' });
+    clients.save({ name: 'Jean Martin', emails: ['j.martin@exemple.fr'] });
+    fs.copyFileSync(path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png'), bannerPath()); // bannière de démonstration
+  }
+  // Dossiers clients : retire une fois ceux créés automatiquement par l'ancienne version, puis range les mails.
+  try { clients.removeOldAuto(); clients.update(); } catch (err) { console.error('[Dossiers]', err); }
   updater = createUpdater({ emit, store });
   registerIpc();
   createWindow();

@@ -53,18 +53,8 @@
       const notes = all.filter((n) => new Date(n.createdAt).getTime() >= limit &&
         (!state.onlyImportant || n.important) && App.match(state.q, n.text, n.author));
       el.innerHTML = `
-        <div class="card">
-          <h2 style="margin-bottom:10px">Nouvelle note de passation</h2>
-          <textarea data-text rows="4" style="width:100%" placeholder="Ce que l'équipe suivante doit savoir : clients particuliers, problèmes en cours, colis attendus, chambres bloquées…"></textarea>
-          <div class="toolbar" style="margin:10px 0 0">
-            <label class="row small">Auteur <input type="text" list="staff-list" data-author value="${esc(App.me())}" style="width:160px"></label>
-            <label class="row small">Service <select data-shift>${SHIFTS.map((s) => `<option ${s === guessShift() ? 'selected' : ''}>${s}</option>`).join('')}</select></label>
-            <label class="row small"><input type="checkbox" data-important> ${App.icon('triangle-alert')} Important</label>
-            <span class="spacer"></span>
-            <button class="btn btn-primary" data-post>Publier la note</button>
-          </div>
-        </div>
-        <div class="toolbar" style="margin-top:18px">
+        <div class="toolbar">
+          <button class="btn btn-primary" data-new>${App.icon('plus')} Nouvelle note de passation</button>
           <input type="search" class="search" placeholder="Rechercher dans les notes" value="${esc(state.q)}" data-q>
           <select data-range>
             ${[['1', 'Dernières 24 h'], ['3', '3 derniers jours'], ['7', '7 derniers jours'], ['30', '30 derniers jours'], ['all', 'Tout l\'historique']].map(([v, l]) => `<option value="${v}" ${state.range === v ? 'selected' : ''}>${l}</option>`).join('')}
@@ -76,20 +66,44 @@
         <div data-list>${notes.length ? notes.map(noteHtml).join('') : '<div class="empty card">Aucune note sur la période.</div>'}</div>`;
       bind(el, all);
     },
+    async selftest(el) {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      if (el.querySelector('[data-text]')) throw new Error('le panneau d’édition est encore sur la page');
+      el.querySelector('[data-new]').click();
+      await wait(200);
+      const ta = App.$('.modal [name="text"]');
+      if (!ta) throw new Error('la fenêtre « Nouvelle note » ne s’ouvre pas');
+      ta.value = 'Note de test : colis pour la 112.';
+      console.log('SHOT handover-modal');
+      await wait(400);
+      App.$('.modal [type=submit]').click();
+      await wait(400);
+      if (!/colis pour la 112/.test(App.$('#view').textContent)) throw new Error('la note publiée n’apparaît pas');
+    },
   });
 
-  function bind(el, all) {
-    el.querySelector('[data-post]').addEventListener('click', async () => {
-      const text = el.querySelector('[data-text]').value.trim();
-      if (!text) return App.toast('La note est vide', 'error');
-      const author = el.querySelector('[data-author]').value.trim();
-      await App.db.upsert('handover', {
-        text, author, shift: el.querySelector('[data-shift]').value,
-        important: el.querySelector('[data-important]').checked, readBy: [],
-      });
-      App.toast('Note publiée', 'ok');
-      App.refresh();
+  const NOTE_FIELDS = [
+    { name: 'text', label: 'Note', type: 'textarea', rows: 7, required: true, placeholder: 'Ce que l’équipe suivante doit savoir : clients particuliers, problèmes en cours, colis attendus, chambres bloquées…' },
+    { name: 'author', label: 'Auteur', type: 'staff', placeholder: '— Choisir —' },
+    { name: 'shift', label: 'Service', type: 'select', options: SHIFTS },
+    { name: 'important', label: 'Important : à lire en priorité', type: 'checkbox', full: true },
+  ];
+  // Nouvelle note (ou modification) dans une fenêtre.
+  async function editNote(n) {
+    const saved = await App.formModal({
+      title: n ? 'Modifier la note' : 'Nouvelle note de passation', wide: true,
+      submitLabel: n ? 'Enregistrer' : 'Publier la note',
+      fields: NOTE_FIELDS,
+      values: n || { author: App.me(), shift: guessShift(), important: false, readBy: [] },
+      onSave: (v) => App.db.upsert('handover', v),
     });
+    if (saved) { App.toast(n ? 'Note enregistrée' : 'Note publiée', 'ok'); App.refresh(); }
+  }
+
+  App.newHandoverNote = () => editNote();
+
+  function bind(el, all) {
+    el.querySelector('[data-new]').addEventListener('click', () => editNote());
     el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
     el.querySelector('[data-range]').addEventListener('change', (e) => { state.range = e.target.value; App.refresh(); });
     el.querySelector('[data-only]').addEventListener('change', (e) => { state.onlyImportant = e.target.checked; App.refresh(); });
@@ -107,14 +121,7 @@
       } else if (e.target.closest('[data-del]')) {
         if (await App.confirm('Supprimer cette note ?')) { await App.db.remove('handover', n.id); App.refresh(); }
       } else if (e.target.closest('[data-edit]')) {
-        const fields = [
-          { name: 'text', label: 'Note', type: 'textarea', rows: 6, required: true },
-          { name: 'author', label: 'Auteur', type: 'staff' },
-          { name: 'shift', label: 'Service', type: 'select', options: SHIFTS },
-          { name: 'important', label: 'Important', type: 'checkbox' },
-        ];
-        await App.formModal({ title: 'Modifier la note', fields, values: n, onSave: (v) => App.db.upsert('handover', v) });
-        App.refresh();
+        editNote(n);
       }
     });
   }

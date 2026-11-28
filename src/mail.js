@@ -3,6 +3,8 @@
 const { ImapFlow } = require('imapflow');
 const { simpleParser } = require('mailparser');
 const { classify } = require('./classifier');
+const { findSpecial } = require('./imap-util');
+const { htmlToRich } = require('./richtext');
 const oauth = require('./oauth-ms');
 
 const PRESETS = {
@@ -14,11 +16,12 @@ const MAX_PER_SYNC = 300;
 const TEXT_LIMIT = 40000;
 
 class MailService {
-  constructor({ store, secrets, emit, notify }) {
+  constructor({ store, secrets, emit, notify, afterSync }) {
     this.store = store;
     this.secrets = secrets; // { encrypt(str), decrypt(str) }
     this.emit = emit; // (event, payload) => void
     this.notify = notify; // (title, body) => void
+    this.afterSync = afterSync; // () => void : range les mails dans les dossiers clients
     this.tokens = new Map(); // accountId -> { accessToken, expires }
     this.running = false;
   }
@@ -93,6 +96,7 @@ class MailService {
         acc.lastSync = new Date().toISOString();
       }
       this.prune();
+      if (this.afterSync) { try { this.afterSync(); } catch (err) { console.error('[Dossiers]', err); } }
       this.store.save();
     } finally {
       this.running = false;
@@ -107,6 +111,7 @@ class MailService {
     const categories = this.store.data.categories;
     const client = await this.client(acc);
     const fresh = [];
+    let sentCount = 0;
     try {
       const lock = await client.getMailboxLock('INBOX');
       try {
@@ -114,7 +119,7 @@ class MailService {
         const since = new Date(Date.now() - (this.settings.daysBack || 30) * 86400000);
         const uids = (await client.search({ since }, { uid: true })) || [];
         const known = new Set(
-          mails.filter((m) => m.accountId === acc.id && m.uidValidity === uidValidity).map((m) => m.uid),
+          mails.filter((m) => m.accountId === acc.id && m.uidValidity === uidValidity && !m.box).map((m) => m.uid),
         );
         const todo = uids.filter((u) => !known.has(u)).sort((a, b) => a - b).slice(-MAX_PER_SYNC);
         if (todo.length) {
@@ -130,6 +135,7 @@ class MailService {
               uid: msg.uid,
               uidValidity,
               messageId: parsed.messageId || '',
+              references: [].concat(parsed.references || []).join(' '),
               date: (parsed.date || msg.internalDate || new Date()).toISOString(),
               from: from.address || '',
               fromName: from.name || '',
@@ -137,6 +143,7 @@ class MailService {
               replyTo: parsed.replyTo?.value?.[0]?.address || '',
               subject: parsed.subject || '(sans objet)',
               text,
+              rich: richOf(parsed),
               snippet: text.replace(/\s+/g, ' ').trim().slice(0, 220),
               attachments: (parsed.attachments || []).map((a) => a.filename).filter(Boolean),
               status: 'todo',
@@ -150,6 +157,7 @@ class MailService {
             const existing = mail.messageId && mails.find((m) => m.accountId === acc.id && m.messageId === mail.messageId);
             if (existing) {
               Object.assign(existing, { id: mail.id, uid: mail.uid, uidValidity });
+              for (const k of ['box', 'serverFolder', 'serverUid', 'serverUidValidity', 'movedAt']) delete existing[k];
               continue;
             }
             Object.assign(mail, classify(mail, categories));
@@ -159,11 +167,61 @@ class MailService {
       } finally {
         lock.release();
       }
+      mails.push(...fresh);
+      // Dossier « Envoyés » : un souci ici ne doit pas empêcher la relève de la boîte de réception.
+      try { sentCount = await this.syncSent(client, acc); } catch (err) { console.error(`[Envoyés ${acc.label}]`, err.message); }
     } finally {
       await client.logout().catch(() => {});
     }
-    mails.push(...fresh);
     this.notifyNew(fresh, acc);
+    return fresh.length + sentCount;
+  }
+
+  // Relève les mails envoyés (dossier « Envoyés » de la boîte), y compris ceux envoyés depuis Outlook ou Gmail.
+  async syncSent(client, acc) {
+    const path = await findSpecial(client, '\\Sent');
+    if (!path) return 0;
+    const sent = this.store.data.sent;
+    const fresh = [];
+    const lock = await client.getMailboxLock(path);
+    try {
+      const uidValidity = String(client.mailbox.uidValidity);
+      const since = new Date(Date.now() - (this.settings.daysBack || 30) * 86400000);
+      const uids = (await client.search({ since }, { uid: true })) || [];
+      const known = new Set(sent.filter((s) => s.accountId === acc.id && s.uidValidity === uidValidity).map((s) => s.uid));
+      const todo = uids.filter((u) => !known.has(u)).sort((a, b) => a - b).slice(-MAX_PER_SYNC);
+      if (!todo.length) return 0;
+      const raw = await client.fetchAll(todo.join(','), { uid: true, source: true, internalDate: true }, { uid: true });
+      for (const msg of raw) {
+        const parsed = await simpleParser(msg.source).catch(() => null);
+        if (!parsed) continue;
+        const text = (parsed.text || '').slice(0, TEXT_LIMIT);
+        const firstTo = parsed.to?.value?.[0] || {};
+        fresh.push({
+          id: `${acc.id}:sent:${uidValidity}:${msg.uid}`,
+          accountId: acc.id, uid: msg.uid, uidValidity, folder: path,
+          messageId: parsed.messageId || '',
+          inReplyTo: parsed.inReplyTo || '',
+          date: (parsed.date || msg.internalDate || new Date()).toISOString(),
+          to: parsed.to?.text || '',
+          toName: firstTo.name || firstTo.address || '',
+          cc: parsed.cc?.text || '',
+          subject: parsed.subject || '(sans objet)',
+          text,
+          rich: richOf(parsed),
+          snippet: text.replace(/\s+/g, ' ').trim().slice(0, 220),
+          attachments: (parsed.attachments || []).map((a) => a.filename).filter(Boolean),
+        });
+      }
+    } finally {
+      lock.release();
+    }
+    sent.push(...fresh);
+    // Une réponse trouvée dans « Envoyés » marque le mail d'origine comme répondu.
+    for (const s of fresh) {
+      const orig = s.inReplyTo && this.store.data.mails.find((m) => m.messageId === s.inReplyTo);
+      if (orig && !orig.replied) orig.replied = { at: s.date, by: '' };
+    }
     return fresh.length;
   }
 
@@ -197,10 +255,19 @@ class MailService {
   prune() {
     const limit = Date.now() - (this.settings.retentionDays || 120) * 86400000;
     const accounts = new Set(this.settings.accounts.map((a) => a.id));
+    // Mails archivés ou en spam : oubliés comme les mails traités, après le même délai.
     this.store.data.mails = this.store.data.mails.filter(
-      (m) => accounts.has(m.accountId) && !(m.status === 'done' && new Date(m.date).getTime() < limit),
+      (m) => accounts.has(m.accountId) && !((m.status === 'done' || m.box) && new Date(m.date).getTime() < limit),
+    );
+    this.store.data.sent = (this.store.data.sent || []).filter(
+      (s) => accounts.has(s.accountId) && new Date(s.date).getTime() >= limit,
     );
   }
+}
+
+// Mise en forme simple (gras, italique, liens) tirée de la version HTML du mail, s'il y en a une.
+function richOf(parsed) {
+  try { return parsed.html ? htmlToRich(parsed.html) : ''; } catch (_) { return ''; }
 }
 
 function humanError(err) {
@@ -213,4 +280,4 @@ function humanError(err) {
   return msg;
 }
 
-module.exports = { MailService, PRESETS };
+module.exports = { MailService, PRESETS, humanError };

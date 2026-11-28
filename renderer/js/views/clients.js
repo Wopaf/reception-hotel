@@ -1,0 +1,321 @@
+/* Dossiers clients : un dossier par client, avec l'historique complet des échanges.
+   Même disposition que la page Mails : clients à gauche, mails du dossier au milieu, mail ouvert à droite. */
+(function () {
+  const { esc } = App;
+  const state = { q: '', selected: null, entry: null };
+
+  const initials = (name) => String(name || '?').split(/[\s.@_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+  const sorted = (c) => [...(c.entries || [])].sort((a, b) => (a.date < b.date ? 1 : -1));
+
+  // Ouvre un dossier précis (ex. depuis le menu « ⋯ » d'un mail).
+  App.openClient = (id) => { state.selected = id; state.entry = null; state.q = ''; return App.go('clients'); };
+
+  // ---------- Colonne de gauche : les clients ----------
+  function sideHtml(all) {
+    const items = all.filter((c) => App.match(state.q, c.name, ...(c.emails || []), c.notes));
+    return `
+      <button type="button" class="btn mbox-sync" data-new>${App.icon('folder-plus')} Nouveau dossier</button>
+      <label class="mlist-search side-search">${App.icon('search')}<input type="search" placeholder="Rechercher un client" value="${esc(state.q)}" data-q></label>
+      <div class="mbox-group">Clients <span>${all.length}</span></div>
+      <div data-clients>${clientsHtml(items)}</div>`;
+  }
+  function clientsHtml(items) {
+    if (!items.length) return `<div class="side-empty">${state.q ? 'Aucun client ne correspond.' : 'Aucun dossier pour l’instant.<br>Créez-en un ici, ou depuis un mail avec le menu « ⋯ » → « Créer un dossier client ».'}</div>`;
+    return items.map((c) => `
+      <div class="mbox-item client-row ${c.id === state.selected ? 'on' : ''}" data-id="${esc(c.id)}" title="${esc((c.emails || []).join(', '))}" role="button" tabindex="0">
+        <span class="client-avatar sm">${esc(initials(c.name))}</span>
+        <span class="grow ellipsis">${esc(c.name)}</span>
+        <button type="button" class="client-more" data-more title="Actions du dossier">${App.icon('ellipsis')}</button>
+      </div>`).join('');
+  }
+
+  // ---------- Colonne du milieu : les mails du dossier ----------
+  function listHtml(c) {
+    if (!c) return '<div class="empty">Choisissez un client à gauche pour voir l’historique de vos échanges.</div>';
+    const entries = sorted(c);
+    const nIn = entries.filter((e) => e.dir === 'in').length;
+    return `
+      <div class="mlist-head">
+        <div class="mlist-title">
+          <h2 class="ellipsis">${esc(c.name)}</h2>
+        </div>
+        <div class="small muted ellipsis">${esc((c.emails || []).join(', ') || 'Pas d’adresse mail')} · ${entries.length} mail${entries.length > 1 ? 's' : ''} (${nIn} reçu${nIn > 1 ? 's' : ''}, ${entries.length - nIn} envoyé${entries.length - nIn > 1 ? 's' : ''})</div>
+        ${c.notes ? `<div class="client-notes">${App.icon('notebook-pen')}<span>${esc(c.notes)}</span></div>` : ''}
+      </div>
+      <div class="mail-list conv-list" data-list>
+        ${entries.length ? [...entries].reverse().map((e) => `
+          <div class="bubble ${e.dir === 'in' ? 'in' : 'out'} ${e.id === state.entry ? 'active' : ''}" data-entry="${esc(e.id)}">
+            <div class="bubble-subj ellipsis">${e.attachments?.length ? App.icon('paperclip') + ' ' : ''}${esc(e.subject)}</div>
+            <div class="bubble-text">${esc(String(e.text || '').replace(/\s+/g, ' ').slice(0, 160))}</div>
+            <div class="bubble-meta">${e.dir === 'in' ? esc((e.from || c.name).replace(/\s*<.*>$/, '')) : 'Réception'} · ${App.fmtShort(e.date)}${e.source === 'manual' ? ' · ajouté à la main' : ''}</div>
+          </div>`).join('') : `<div class="empty">Aucun mail dans ce dossier.<br><br><button class="btn" data-act="add">${App.icon('mail-plus')} Ajouter un mail</button></div>`}
+      </div>
+      <div class="conv-compose">
+        ${(c.emails || []).length
+          ? `<button type="button" class="btn btn-primary" data-write>${App.icon('send')} Écrire un mail à ${esc(c.name)}</button>`
+          : `<span class="small muted">Ajoutez une adresse mail au dossier (menu « ⋯ » → Modifier) pour pouvoir lui écrire.</span>`}
+      </div>`;
+  }
+
+  // ---------- Colonne de droite : le mail ouvert ----------
+  function entryHtml(c, e) {
+    if (!c) return '<div class="empty">Aucun dossier ouvert.</div>';
+    if (!e) return '<div class="empty">Sélectionnez un mail pour voir son contenu.</div>';
+    const isIn = e.dir === 'in';
+    const d = new Date(e.date);
+    const live = e.mailId && App.mailsCache().some((m) => m.id === e.mailId);
+    return `
+      <div class="mail-scroll" data-scroll>
+        <div class="mail-head"><h2>${esc(e.subject)}</h2>${isNaN(d) ? '' : `<span class="mail-date" title="${isIn ? 'Reçu' : 'Envoyé'} le ${esc(App.fmtDateTime(e.date))}">${App.icon('clock')} ${esc(d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${App.fmtTime(d)}</span>`}</div>
+        <div class="meta">
+          ${isIn ? `<span class="muted">De</span><span>${esc(e.from || c.name)}</span>` : `<span class="muted">À</span><span>${esc(e.to || c.name)}</span>`}
+          <span class="muted">Sens</span><span>${isIn ? `${App.icon('inbox')} Reçu du client` : `${App.icon('send')} Envoyé au client`}</span>
+          ${e.attachments?.length ? `<span class="muted">Pièces</span><span>${App.icon('paperclip')} ${e.attachments.map(esc).join(', ')}</span>` : ''}
+          ${e.source === 'manual' ? `<span class="muted">Ajout</span><span>Ajouté à la main${e.addedBy ? ' par ' + esc(e.addedBy) : ''}</span>` : ''}
+        </div>
+        <div class="mail-body pre">${App.mailBodyHtml(e)}</div>
+      </div>
+      <div class="mail-actions">
+        <div class="mact-row">
+          ${live ? `<button type="button" class="btn" data-open-mail="${esc(e.mailId)}">${App.icon('external-link')} Ouvrir dans Mails</button>` : ''}
+          <span class="spacer"></span>
+          <button type="button" class="btn" data-del-entry title="Retirer ce mail du dossier (il reste dans la boîte mail)">${App.icon('trash-2')} Retirer du dossier</button>
+        </div>
+      </div>`;
+  }
+
+  // ---------- Créer / modifier un dossier ----------
+  const CLIENT_FIELDS = [
+    { name: 'name', label: 'Nom du client', required: true, full: true, placeholder: 'Ex. : Marie Dupont' },
+    { name: 'emails', label: 'Adresse(s) mail', full: true, placeholder: 'Ex. : marie.dupont@exemple.fr', hint: 'Plusieurs adresses possibles, séparées par une virgule. Les mails reçus de ces adresses, et ceux qu’on leur envoie, sont rangés automatiquement dans le dossier.' },
+    { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, placeholder: 'Ex. : client fidèle, préfère une chambre au calme…' },
+  ];
+  async function editClient(c = {}) {
+    const saved = await App.modal({
+      title: c.id ? 'Modifier le dossier' : 'Nouveau dossier client',
+      html: App.formHtml(CLIENT_FIELDS, { ...c, emails: (c.emails || []).join(', ') }),
+      submitLabel: c.id ? 'Enregistrer' : 'Créer le dossier',
+      onSubmit: (body) => App.call('clients:save', { id: c.id, ...App.readForm(body, CLIENT_FIELDS) }),
+    });
+    if (saved && saved.id) App.toast(c.id ? 'Dossier enregistré' : 'Dossier créé', 'ok');
+    return saved && saved.id ? saved : null;
+  }
+  // Créer un dossier depuis un mail (menu « ⋯ ») : nom et adresse déjà remplis.
+  App.createClient = (values) => editClient({ name: values.name, emails: values.emails });
+
+  // ---------- Ajouter un mail à la main ----------
+  async function addMail(c) {
+    const mails = App.mailsCache();
+    const sent = await App.call('sent:list');
+    const emails = [...(c.emails || [])];
+    const mine = (addr) => emails.some((e) => App.norm(addr).includes(e));
+    // Les mails de ce client en premier, puis tous les autres.
+    const pool = [
+      ...mails.map((m) => ({ kind: 'mailId', id: m.id, dir: 'in', who: m.fromName || m.from, addr: m.from, subject: m.subject, date: m.date, ref: m.messageId || m.id })),
+      ...sent.map((x) => ({ kind: 'sentId', id: x.id, dir: 'out', who: x.toName || x.to, addr: x.to, subject: x.subject, date: x.date, ref: x.messageId || x.id })),
+    ].sort((a, b) => (mine(a.addr) ? 0 : 1) - (mine(b.addr) ? 0 : 1) || (a.date < b.date ? 1 : -1));
+    const inFolder = new Set((c.entries || []).map((e) => e.ref));
+    let mode = 'pick';
+    let picked = null;
+    const pickList = (q) => {
+      const items = pool.filter((p) => App.match(q, p.who, p.addr, p.subject)).slice(0, 80);
+      return items.length ? items.map((p) => `
+        <button type="button" class="pick-mail ${picked === p ? 'on' : ''} ${inFolder.has(p.ref) ? 'already' : ''}" data-pick="${esc(p.kind + ':' + p.id)}" ${inFolder.has(p.ref) ? 'disabled title="Déjà dans le dossier"' : ''}>
+          ${App.icon(p.dir === 'in' ? 'inbox' : 'send')}
+          <span class="grow" style="min-width:0"><span class="ellipsis" style="display:block"><b>${esc(p.who)}</b> — ${esc(p.subject)}</span>
+          <span class="small muted">${p.dir === 'in' ? 'Reçu' : 'Envoyé'} le ${App.fmtDateTime(p.date)}${inFolder.has(p.ref) ? ' · déjà dans le dossier' : ''}</span></span>
+          ${picked === p ? App.icon('check') : ''}
+        </button>`).join('') : '<div class="empty small">Aucun mail ne correspond.</div>';
+    };
+    const ok = await App.modal({
+      title: `Ajouter un mail au dossier « ${c.name} »`, wide: true, submitLabel: 'Ajouter au dossier',
+      html: `
+        <div class="seg" data-mode style="margin-bottom:14px">
+          <button type="button" class="seg-btn on" data-m="pick">${App.icon('mail')} Choisir un mail de la boîte</button>
+          <button type="button" class="seg-btn" data-m="write">${App.icon('pencil')} Saisir / coller un mail</button>
+        </div>
+        <div data-pane="pick">
+          <input type="search" class="search" style="width:100%" placeholder="Rechercher un mail (expéditeur, destinataire, objet…)" data-pq>
+          <div class="pick-list" data-plist>${pickList('')}</div>
+        </div>
+        <div data-pane="write" hidden>
+          <div class="form">
+            <label class="field"><span>Sens</span><select data-w="dir"><option value="in">Reçu du client</option><option value="out">Envoyé au client</option></select></label>
+            <label class="field"><span>Date</span><input type="datetime-local" data-w="date" value="${App.datetimeValue(new Date())}"></label>
+            <label class="field full"><span>Objet</span><input type="text" data-w="subject" placeholder="Objet du mail"></label>
+            <label class="field full"><span>Texte du mail</span><textarea data-w="text" rows="9" placeholder="Collez ou tapez le contenu du mail…"></textarea></label>
+          </div>
+        </div>`,
+      onOpen(body) {
+        const list = body.querySelector('[data-plist]');
+        const q = body.querySelector('[data-pq]');
+        q.addEventListener('input', () => { list.innerHTML = pickList(q.value); });
+        list.addEventListener('click', (e) => {
+          const b = e.target.closest('[data-pick]');
+          if (!b) return;
+          const [kind, ...rest] = b.dataset.pick.split(':');
+          picked = pool.find((p) => p.kind === kind && p.id === rest.join(':'));
+          list.innerHTML = pickList(q.value);
+        });
+        body.querySelector('[data-mode]').addEventListener('click', (e) => {
+          const b = e.target.closest('[data-m]');
+          if (!b) return;
+          mode = b.dataset.m;
+          body.querySelectorAll('[data-m]').forEach((x) => x.classList.toggle('on', x === b));
+          body.querySelectorAll('[data-pane]').forEach((x) => { x.hidden = x.dataset.pane !== mode; });
+          (mode === 'pick' ? q : body.querySelector('[data-w="subject"]')).focus();
+        });
+      },
+      async onSubmit(body) {
+        if (mode === 'pick') {
+          if (!picked) { App.toast('Choisissez un mail dans la liste', 'error'); return false; }
+          return App.call('clients:addEntry', c.id, { [picked.kind]: picked.id, by: App.me() });
+        }
+        const w = (k) => body.querySelector(`[data-w="${k}"]`).value;
+        if (!w('subject').trim() && !w('text').trim()) { App.toast('Le mail est vide', 'error'); return false; }
+        return App.call('clients:addEntry', c.id, { dir: w('dir'), date: w('date'), subject: w('subject'), text: w('text'), by: App.me() });
+      },
+    });
+    if (ok && ok.id) { state.entry = ok.id; App.toast('Mail ajouté au dossier', 'ok'); App.refresh(); }
+  }
+
+  async function deleteClient(c) {
+    const n = (c.entries || []).length;
+    if (!(await App.confirm(`Supprimer le dossier de « ${c.name} »${n ? ` et son historique (${n} mail${n > 1 ? 's' : ''})` : ''} ? Les mails restent dans la boîte mail.`))) return;
+    await App.call('clients:remove', c.id);
+    if (state.selected === c.id) state.selected = null;
+    App.toast('Dossier supprimé', 'ok');
+    App.refresh();
+  }
+
+  App.register('clients', {
+    title: 'Dossiers', icon: 'folder-open', fit: true,
+    async render(el) {
+      await App.loadMails();
+      const all = (await App.call('clients:list')).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      if (state.selected && !all.some((c) => c.id === state.selected)) state.selected = null;
+      if (!state.selected && all.length) state.selected = all[0].id;
+      const c = state.selected ? await App.call('clients:get', state.selected) : null;
+      const entries = c ? sorted(c) : [];
+      if (c && !entries.some((e) => e.id === state.entry)) state.entry = entries[0]?.id || null;
+      const entry = entries.find((e) => e.id === state.entry) || null;
+
+      el.classList.add('mail-page');
+      el.innerHTML = `
+        <div class="mail-layout">
+          <aside class="card mbox-side" data-side>${sideHtml(all)}</aside>
+          <div class="card mail-list-card" data-mid>${listHtml(c)}</div>
+          <div class="card mail-detail" data-detail>${entryHtml(c, entry)}</div>
+        </div>`;
+
+      const side = el.querySelector('[data-side]');
+      side.querySelector('[data-q]').addEventListener('input', App.debounce((e) => {
+        state.q = e.target.value;
+        side.querySelector('[data-clients]').innerHTML = clientsHtml(all.filter((x) => App.match(state.q, x.name, ...(x.emails || []), x.notes)));
+      }));
+      const clientActions = async (id, anchor) => {
+        const cl = await App.call('clients:get', id);
+        App.popMenu(anchor, [
+          { label: 'Ajouter un mail au dossier', icon: 'mail-plus', run: () => addMail(cl) },
+          { label: 'Modifier le dossier', icon: 'pencil', run: async () => { if (await editClient(cl)) App.refresh(); } },
+          '-',
+          { label: 'Supprimer le dossier', icon: 'trash-2', danger: true, run: () => deleteClient(cl) },
+        ]);
+      };
+      side.addEventListener('click', async (e) => {
+        const more = e.target.closest('[data-more]');
+        if (more) { e.stopPropagation(); return clientActions(more.closest('[data-id]').dataset.id, more); }
+        if (e.target.closest('[data-new]')) {
+          const saved = await editClient();
+          if (saved) { state.selected = saved.id; state.entry = null; App.refresh(); }
+          return;
+        }
+        const row = e.target.closest('[data-id]');
+        if (row && row.dataset.id !== state.selected) { state.selected = row.dataset.id; state.entry = null; App.refresh(); }
+      });
+      el.querySelector('[data-mid]').addEventListener('click', async (e) => {
+        const item = e.target.closest('[data-entry]');
+        if (item) {
+          state.entry = item.dataset.entry;
+          el.querySelectorAll('[data-entry]').forEach((x) => x.classList.toggle('active', x === item));
+          el.querySelector('[data-detail]').innerHTML = entryHtml(c, entries.find((x) => x.id === state.entry));
+          return;
+        }
+        if (e.target.closest('[data-act="add"]')) addMail(c);
+        // Écrire un nouveau mail au client : il apparaît ensuite dans la conversation.
+        if (e.target.closest('[data-write]')) {
+          App.composeMail({
+            title: `Nouveau mail à ${c.name}`, to: c.emails[0], firstName: c.name, accounts: true,
+            send: (draft) => App.call('mail:compose', { ...draft, clientId: c.id }),
+            sentToast: 'Mail envoyé',
+            after: () => { state.entry = null; App.refresh(); },
+          });
+        }
+      });
+      // La conversation s'ouvre sur les derniers échanges (en bas).
+      const conv = el.querySelector('[data-list]');
+      if (conv) requestAnimationFrame(() => { const act = conv.querySelector('.bubble.active'); conv.scrollTop = act ? act.offsetTop - conv.clientHeight / 2 : conv.scrollHeight; });
+      el.querySelector('[data-detail]').addEventListener('click', async (e) => {
+        const open = e.target.closest('[data-open-mail]');
+        if (open) return App.openMail(open.dataset.openMail);
+        if (e.target.closest('[data-del-entry]') && await App.confirm('Retirer ce mail du dossier ? Le mail reste dans la boîte mail.', 'Retirer')) {
+          await App.call('clients:removeEntry', c.id, state.entry);
+          state.entry = null;
+          App.refresh();
+        }
+      });
+    },
+    async selftest() {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const view = App.$('#view');
+      const rows = view.querySelectorAll('.client-row');
+      if (rows.length < 2) throw new Error(`les dossiers ne s’affichent pas (${rows.length})`);
+      if ([...rows].some((r) => /Expedia|Paul Leroy|Entreprise Alpha/i.test(r.textContent))) throw new Error('un dossier a été créé automatiquement');
+      [...rows].find((r) => /Marie Dupont/.test(r.textContent)).click();
+      await wait(300);
+      const items = view.querySelectorAll('[data-entry]');
+      if (items.length < 2) throw new Error('l’historique (reçu + envoyé) ne s’affiche pas');
+      if (!view.querySelector('.bubble.in') || !view.querySelector('.bubble.out')) throw new Error('la conversation (reçus à gauche, envoyés à droite) ne s’affiche pas');
+      if (view.querySelector('.client-row .n')) throw new Error('la pastille du nombre de mails est encore affichée');
+      if (!view.querySelector('[data-detail] .mail-body')) throw new Error('le mail ne s’affiche pas à droite');
+      items[1].click();
+      await wait(200);
+      if (!view.querySelector('[data-entry].active') || view.querySelector('.conv-body')) throw new Error('le mail ne s’ouvre pas dans la colonne de droite');
+      // Ajout manuel d'un mail saisi à la main, depuis le menu « ⋯ » du client.
+      view.querySelector('.client-row.on [data-more]').click();
+      await wait(250);
+      if (!App.$('.pop-menu')) throw new Error('le menu ⋯ du dossier ne s’ouvre pas');
+      console.log('SHOT clients-menu');
+      await wait(400);
+      App.$('.pop-menu [data-i="0"]').click();
+      await wait(250);
+      App.$('.modal [data-m="write"]').click();
+      App.$('.modal [data-w="subject"]').value = 'Appel téléphonique';
+      App.$('.modal [data-w="text"]').value = 'Le client a confirmé par téléphone.';
+      App.$('.modal [type=submit]').click();
+      await wait(400);
+      if (!/Appel téléphonique/.test(view.querySelector('[data-detail]').textContent)) throw new Error('le mail ajouté à la main n’apparaît pas');
+      // Écrire un mail depuis le dossier : il s'ajoute à la conversation, à droite.
+      view.querySelector('[data-write]').click();
+      await wait(300);
+      if (App.$('.modal [data-c="to"]').value !== 'marie.dupont@exemple.fr') throw new Error('l’adresse du client n’est pas remplie');
+      App.$('.modal [data-c="subject"]').value = 'Votre séjour en juillet';
+      console.log('SHOT clients-compose');
+      await wait(400);
+      App.$('.modal [type=submit]').click();
+      await wait(500);
+      const last = [...view.querySelectorAll('.bubble')].pop();
+      if (!last || !last.classList.contains('out') || !/Votre séjour en juillet/.test(last.textContent)) throw new Error('le mail écrit n’apparaît pas à droite dans la conversation');
+      console.log('SHOT clients-view');
+      await wait(400);
+      // Création d'un dossier
+      view.querySelector('[data-new]').click();
+      await wait(200);
+      App.$('.modal [name="name"]').value = 'Client test';
+      App.$('.modal [name="emails"]').value = 'test@exemple.fr';
+      App.$('.modal [type=submit]').click();
+      await wait(400);
+      if (!/Client test/.test(view.querySelector('[data-side]').textContent)) throw new Error('le nouveau dossier n’apparaît pas');
+    },
+  });
+})();

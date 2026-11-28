@@ -1,23 +1,29 @@
-## Première version de l'application de réception
+## Version 0.2.0 : nouvelle page Mails, dossiers clients et thèmes
 
 ### Mails
-- Relève automatique des boîtes **Gmail** et **Outlook**
-- Classement par **catégories et mots-clés modifiables** (réservation, annulation, réclamation…)
-- Suivi de chaque mail : à traiter, en cours, traité, et qui s'en occupe
+- Nouvelle disposition : **dossiers et catégories à gauche**, liste au milieu, mail à droite
+- Nouveaux dossiers **Archives**, **Spam** et **Corbeille** (avec « Remettre dans Reçus » et « Supprimer définitivement »)
+- Les mails s'affichent avec leur **mise en forme** (gras, italique, listes) et leurs **liens cliquables**
+- **Avertissement avant d'ouvrir un lien**, avec alerte si le lien est trompeur
+- Date et heure du mail en haut à droite, barre d'actions compacte sous le mail
 
-### Organisation
-- **Cahier de passation** entre les équipes, avec « J'ai lu »
-- **Tâches et rappels** avec alerte sonore (réveils, taxis, rappels clients)
-- **Checklists** d'ouverture, de passation et d'audit de nuit
+### Écrire un mail
+- Nouvelle fenêtre d'écriture plus claire
+- **Mise en forme** : gras, italique, souligné, barré, listes à puces et numérotées, liens
+- Modèles de réponse, bannière de l'hôtel et options regroupés au même endroit
 
-### Registres et outils
-- Objets trouvés, bagagerie avec tickets imprimables, maintenance
-- Répertoire, infos clients, modèles de réponses
-- Comptage de caisse, taxe de séjour, devises, horloges du monde
+### Dossiers clients
+- Nouvelle page **Dossiers** : tout l'historique des échanges avec un client, présenté comme une **conversation**
+- Création d'un dossier depuis un mail (menu « ⋯ »), ajout de mails à la main
+- **Écrire un mail** au client directement depuis son dossier
 
-### Apparence
-- Thème **noir, blanc et crème**, aux polices de l'hôtel
-- Pictogrammes au trait et coins droits
+### Équipe et apparence
+- Chaque membre choisit son **nom**, la **couleur de son rond** et son **thème** : Classique, Pastel, Dynamique, Sauge ou Terracotta
+- **Menu de gauche compact** qui s'élargit au survol de la souris
+- Nouveau **tableau de bord** et **calendrier** aux couleurs de l'application
+- Paramètres **rangés par catégorie**, enregistrés automatiquement
 
-### Mises à jour
-- Une pastille **Mise à jour** apparaît en haut quand une nouvelle version est prête
+### Et aussi
+- **Caisse** repensée : boutons + et − pour chaque billet et pièce, détail et suppression des comptages
+- Passation et tâches : création dans une fenêtre dédiée
+- Infos clients : recherche tolérante aux fautes de frappe

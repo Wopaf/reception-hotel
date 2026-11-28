@@ -56,53 +56,43 @@ L'installateur de la dernière version s'y télécharge aussi (fichier `.exe`).
 
 ---
 
-## Connecter une boîte Gmail
+## Connecter une boîte mail
 
-1. Sur le compte Google de la réception, activez la **validation en deux étapes**
-   (Compte Google → Sécurité).
-2. Allez sur <https://myaccount.google.com/apppasswords>, créez un mot de passe
-   d'application nommé « Réception Hôtel » et copiez les 16 lettres.
-3. Dans l'application : **Paramètres → Ajouter une boîte → Gmail**, saisissez l'adresse
-   et collez ce mot de passe d'application (pas le mot de passe habituel).
-4. Cliquez sur **Tester**.
+Dans l'application : **Paramètres → Ajouter une boîte** (ou le bouton « Connecter une boîte mail »
+du tableau de bord). Un assistant guide pas à pas :
 
-Pour un compte Google Workspace (adresse professionnelle), l'administrateur doit autoriser l'accès IMAP.
+1. on saisit l'adresse mail ; l'application trouve seule la messagerie (Gmail, Microsoft 365,
+   Orange, OVH…), y compris pour une adresse au nom de l'hôtel ;
+2. elle n'affiche que l'étape utile :
+   - **Gmail** : lien direct vers la page Google, puis on colle le mot de passe d'application ;
+   - **Outlook / Microsoft 365** : bouton « Se connecter avec Microsoft », on se connecte et on accepte ;
+   - **autres** : on saisit le mot de passe de la boîte ;
+3. la connexion est testée avant d'être enregistrée, avec des conseils clairs en cas d'erreur.
 
-## Connecter une boîte Outlook / Hotmail / Microsoft 365
+Pour la détection, seul le nom de domaine (ex. `hoteldiane.fr`) est envoyé au DNS et à
+l'annuaire de configuration de Thunderbird (Mozilla), jamais l'adresse ni le mot de passe.
 
-Microsoft n'accepte plus les mots de passe simples : il faut une connexion sécurisée (OAuth).
-Cette opération n'est à faire **qu'une seule fois**.
+### Activer la connexion Microsoft (une seule fois, pour le développeur)
 
-### 1. Inscrire l'application chez Microsoft (≈ 5 minutes)
+Le bouton « Se connecter avec Microsoft » a besoin d'un **ID d'application** Microsoft, commun
+à toutes les installations. Il identifie l'application ; ce n'est pas un secret.
 
-1. Ouvrez <https://entra.microsoft.com> (ou <https://portal.azure.com>) et connectez-vous.
-   *Sans accès : créez un compte Azure gratuit, ou demandez à votre prestataire informatique
-   ou à l'administrateur Microsoft 365 de l'hôtel.*
-2. **Applications → Inscriptions d'applications → Nouvelle inscription**
+1. Connectez-vous à <https://entra.microsoft.com> avec un **compte administrateur Microsoft 365 de l'hôtel**.
+2. **Applications → Inscriptions d'applications → Nouvelle inscription** :
    - Nom : `Réception Hôtel`
    - Types de comptes : **« Comptes dans un annuaire d'organisation et comptes Microsoft personnels »**
-   - URI de redirection : laissez vide → **Inscrire**
-3. Dans l'application créée : **Authentification → Paramètres avancés →
-   « Autoriser les flux de clients publics » : Oui** → Enregistrer.
+   - URI de redirection : plateforme **« Client public/natif (mobile et bureau) »**, valeur **`http://localhost`**
+   - **Inscrire**
+3. **Authentification** → « Autoriser les flux de clients publics » : **Oui** → Enregistrer.
 4. **Autorisations d'API → Ajouter une autorisation → API utilisées par mon organisation →
-   « Office 365 Exchange Online » → Autorisations déléguées → `IMAP.AccessAsUser.All`**.
-5. Sur la page **Vue d'ensemble**, copiez l'**ID d'application (client)**.
-
-### 2. Dans l'application
-
-1. **Paramètres → Ajouter une boîte → Outlook / Microsoft 365**, saisissez l'adresse et
-   collez l'ID d'application.
-2. Cliquez sur **Se connecter à Microsoft** : une page Microsoft s'ouvre, collez le code affiché
-   (`Ctrl+V`), connectez-vous avec la boîte de la réception et acceptez.
-
-Pour Microsoft 365 (adresse professionnelle), l'IMAP doit être activé pour la boîte
-(centre d'administration Exchange → Boîtes aux lettres → Applications de messagerie).
-
-## Autre hébergeur (OVH, Orange, Ionos…)
-
-Choisissez « Autre (IMAP) » et indiquez le serveur IMAP de votre hébergeur (port 993).
-
----
+   « Office 365 Exchange Online » → Autorisations déléguées → `IMAP.AccessAsUser.All`**,
+   et **`SMTP.Send`** (pour répondre depuis l'application), puis cliquez sur
+   **« Accorder un consentement d'administrateur pour … »**.
+5. Pour pouvoir **répondre** depuis l'application : centre d'administration Exchange →
+   Boîtes aux lettres → la boîte de la réception → Gérer les applications de messagerie →
+   cochez **« SMTP authentifié »**.
+6. Copiez l'**ID d'application (client)** (page Vue d'ensemble) dans `src/config.js`
+   (`MS_CLIENT_ID`), puis publiez une mise à jour (`npm run release`).
 
 ## Classement des mails par mots-clés
 
@@ -113,12 +103,18 @@ Choisissez « Autre (IMAP) » et indiquez le serveur IMAP de votre hébergeur (p
 - Majuscules et accents sont ignorés. Seuls les 4 000 premiers caractères du contenu sont lus,
   pour ne pas tenir compte des pieds de mail (« conditions d'annulation… »).
 - La zone **Tester** permet d'essayer un objet ou un texte avant de modifier les mots-clés.
-- **« Appliquer aux mails déjà reçus »** reclasse les anciens mails (sauf ceux classés à la main).
+- **« Reclasser les mails »** (page Catégories et mots-clés) réapplique les mots-clés aux mails déjà reçus (sauf ceux classés à la main).
 - Une catégorie avec 🔔 déclenche une notification Windows à l'arrivée d'un mail.
 
-L'application **lit** seulement la boîte de réception : elle ne supprime, ne déplace et ne
-marque rien sur le serveur. Les réponses se font depuis la messagerie habituelle
-(boutons « Répondre », « Répondre avec un modèle », « Ouvrir le webmail »).
+Depuis un mail ouvert, on peut :
+
+- **Répondre** : la réponse part de l'adresse de l'hôtel, avec la signature et éventuellement
+  un modèle ; elle est rangée dans les « Envoyés » de la boîte ;
+- **Archiver** : le mail quitte la boîte de réception (Gmail : « Tous les messages » ;
+  ailleurs : dossier « Archive » ou « Archives ») ;
+- **Supprimer** : le mail est mis dans la **Corbeille** de la boîte (récupérable), après confirmation.
+
+L'application ne supprime jamais définitivement un mail.
 
 ## Données et sauvegardes
 

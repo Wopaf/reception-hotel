@@ -10,28 +10,29 @@
   <div class="layout">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-icon"><i data-icon="concierge-bell"></i></div>
-        <div>
-          <div class="brand-name" id="hotel-name">Réception</div>
-          <div class="brand-sub">Outils de la réception</div>
+        <div class="who-wrap">
+          <button type="button" class="who-card" id="who-card" aria-haspopup="listbox" aria-expanded="false" title="Qui est à la réception en ce moment ?">
+            <span class="who-avatar" id="who-avatar"></span>
+            <span class="who-text">
+              <span class="who-label">À la réception</span>
+              <span class="who-name" id="who-name"></span>
+            </span>
+            <i data-icon="chevrons-up-down" class="who-chevron"></i>
+          </button>
+          <div class="who-menu" id="who-menu" role="listbox" hidden></div>
         </div>
       </div>
       <nav id="nav"></nav>
+      <div class="side-foot">
+        <button class="btn update-btn" id="update-btn" hidden title="Une nouvelle version est disponible"><i data-icon="download"></i> <span id="update-label">Mise à jour</span><span class="update-dot"></span></button>
+        <div class="foot-row">
+          <img class="brand-logo" src="../assets/logo_blanc_trans.png" alt="">
+          <div class="clock" id="clock"></div>
+        </div>
+      </div>
     </aside>
 
     <div class="main">
-      <header class="topbar">
-        <h1 id="view-title"></h1>
-        <div class="topbar-right">
-          <button class="btn update-btn" id="update-btn" hidden title="Une nouvelle version est disponible"><i data-icon="download"></i> <span id="update-label">Mise à jour</span><span class="update-dot"></span></button>
-          <button class="btn btn-ghost" id="sync-btn" title="Relever les mails maintenant"><i data-icon="refresh-cw"></i> <span id="sync-label">Relever les mails</span></button>
-          <label class="who">
-            <span>À la réception :</span>
-            <select id="current-user"></select>
-          </label>
-          <div class="clock" id="clock"></div>
-        </div>
-      </header>
       <div id="banner"></div>
       <section id="view" class="view"></section>
     </div>
@@ -42,8 +43,11 @@
 
   <script src="js/icons.js"></script>
   <script src="js/core.js"></script>
+  <script src="js/datepicker.js"></script>
+  <script src="js/editor.js"></script>
   <script src="js/views/dashboard.js"></script>
   <script src="js/views/mails.js"></script>
+  <script src="js/views/clients.js"></script>
   <script src="js/views/categories.js"></script>
   <script src="js/views/handover.js"></script>
   <script src="js/views/tasks.js"></script>
@@ -52,6 +56,7 @@
   <script src="js/views/checklists.js"></script>
   <script src="js/views/cash.js"></script>
   <script src="js/views/tools.js"></script>
+  <script src="js/mailwizard.js"></script>
   <script src="js/views/settings.js"></script>
   <script src="js/update.js"></script>
   <script src="js/app.js"></script>

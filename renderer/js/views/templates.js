@@ -13,6 +13,13 @@
   const fill = (str, vals) => String(str || '').replace(/\{([\wÀ-ſ]+)\}/g, (all, k) => (vals[k] ? vals[k] : all));
 
   // Ouvre l'assistant : choix du modèle, saisie des variables, puis copie ou envoi vers la messagerie.
+  // Texte d'un modèle avec les variables connues remplies ; les autres ({arrivee}…) restent à compléter.
+  App.templateText = (tpl, vals = {}) => {
+    const all = { ...Object.fromEntries(Object.entries(AUTO).map(([k, f]) => [k, f()])), ...vals };
+    return { subject: fill(tpl.subject, all), body: fill(tpl.body, all) };
+  };
+  App.signature = () => AUTO.signature();
+
   App.useTemplate = async (prefill = {}, templateId) => {
     const templates = await App.db.list('templates');
     if (!templates.length) return App.toast('Aucun modèle : créez-en un dans « Modèles de réponses »', 'error');
@@ -81,13 +88,14 @@
   ];
 
   App.register('templates', {
-    title: 'Modèles de réponses', icon: 'file-text',
+    title: 'Modèles de réponses', icon: 'file-text', parent: 'settings',
     async render(el) {
       const all = (await App.db.list('templates')).filter((t) => App.match(state.q, t.name, t.group, t.body, t.subject));
       const groups = {};
       for (const t of all.sort((a, b) => a.name.localeCompare(b.name))) (groups[t.group || 'Divers'] ||= []).push(t);
       el.innerHTML = `
         <div class="toolbar">
+          <button class="btn" data-back title="Retour aux paramètres">${App.icon('arrow-left')} Paramètres</button>
           <input type="search" class="search" placeholder="Rechercher un modèle" value="${esc(state.q)}" data-q>
           <span class="spacer"></span>
           <button class="btn btn-primary" data-new>+ Nouveau modèle</button>
@@ -103,6 +111,7 @@
             </div>`).join('')}</div>`).join('') || '<div class="empty card">Aucun modèle.</div>'}`;
 
       el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
+      el.querySelector('[data-back]').addEventListener('click', () => App.openSettings('replies'));
       el.querySelector('[data-new]').addEventListener('click', async () => {
         if (await App.formModal({ title: 'Nouveau modèle', fields: FIELDS, wide: true, onSave: (v) => App.db.upsert('templates', v) })) App.refresh();
       });
@@ -126,16 +135,19 @@
   const FAQ_FIELDS = [
     { name: 'question', label: 'Question / sujet', required: true, full: true, placeholder: 'Ex. : Où se garer ?' },
     { name: 'answer', label: 'Réponse', type: 'textarea', rows: 6, required: true },
-    { name: 'tags', label: 'Mots-clés (pour la recherche)', full: true, placeholder: 'Ex. : parking voiture stationnement' },
   ];
   App.register('faq', {
     title: 'Infos clients', icon: 'lightbulb',
     async render(el) {
-      const all = (await App.db.list('faq')).filter((f) => App.match(faqState.q, f.question, f.answer, f.tags))
-        .sort((a, b) => a.question.localeCompare(b.question));
+      // Recherche sur la question / le sujet, tolérante aux fautes de frappe ; les plus proches d'abord.
+      const all = (await App.db.list('faq'))
+        .map((f) => ({ f, score: App.fuzzyScore(faqState.q, f.question) }))
+        .filter((x) => x.score > 0)
+        .sort((a, b) => b.score - a.score || a.f.question.localeCompare(b.f.question))
+        .map((x) => x.f);
       el.innerHTML = `
         <div class="toolbar">
-          <input type="search" class="search" style="min-width:380px" placeholder="Une question de client ? Tapez un mot : parking, wifi, musée…" value="${esc(faqState.q)}" data-q>
+          <input type="search" class="search" style="min-width:380px" placeholder="Une question de client ? Tapez un mot du sujet : parking, wifi, musée…" value="${esc(faqState.q)}" data-q>
           <span class="spacer"></span>
           <button class="btn btn-primary" data-new>+ Ajouter une info</button>
         </div>
@@ -144,7 +156,6 @@
             <div class="card-head"><h3>${esc(f.question)}</h3>
               <div class="nowrap"><button class="icon-btn" data-copy title="Copier la réponse">${App.icon('copy')}</button><button class="icon-btn" data-edit title="Modifier">${App.icon('pencil')}</button><button class="icon-btn" data-del title="Supprimer">${App.icon('trash-2')}</button></div></div>
             <div class="pre">${esc(f.answer)}</div>
-            ${f.tags ? `<div class="small muted" style="margin-top:8px">${esc(f.tags)}</div>` : ''}
           </div>`).join('') || '<div class="empty card" style="grid-column:1/-1">Aucune info trouvée.</div>'}</div>`;
       const q = el.querySelector('[data-q]');
       q.addEventListener('input', App.debounce((e) => { faqState.q = e.target.value; App.refresh().then(() => { const n = App.$('#view [data-q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 300));
@@ -157,11 +168,24 @@
         const f = all.find((x) => x.id === card.dataset.id);
         if (e.target.closest('[data-copy]')) App.copy(f.answer);
         else if (e.target.closest('[data-edit]')) {
-          if (await App.formModal({ title: 'Modifier', fields: FAQ_FIELDS, values: f, onSave: (v) => App.db.upsert('faq', v) })) App.refresh();
+          if (await App.formModal({ title: 'Modifier', fields: FAQ_FIELDS, values: f, onSave: ({ tags, ...v }) => App.db.upsert('faq', { ...v, tags: '' }) })) App.refresh();
         } else if (e.target.closest('[data-del]')) {
           if (await App.confirm('Supprimer cette info ?')) { await App.db.remove('faq', f.id); App.refresh(); }
         }
       });
+    },
+    async selftest() {
+      // Tolérance aux fautes : « wiffi » trouve « Code wifi ? », « petit dejeuné » trouve le petit-déjeuner.
+      for (const [q, want] of [['wiffi', /wifi/i], ['petit dejeuné', /petit-déjeuner/i], ['code wi', /wifi/i]]) {
+        faqState.q = q;
+        await App.refresh();
+        if (!want.test(App.$('#view .grid').textContent)) throw new Error(`la recherche « ${q} » ne trouve rien`);
+      }
+      faqState.q = 'zzzz';
+      await App.refresh();
+      if (App.$('#view .grid [data-id]')) throw new Error('la recherche trouve des infos qui ne correspondent pas');
+      faqState.q = '';
+      await App.refresh();
     },
   });
 })();

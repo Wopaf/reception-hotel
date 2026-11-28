@@ -24,6 +24,8 @@ function defaultData() {
     settings: {
       hotelName: '',
       staff: [],
+      staffColors: {},
+      clientsIgnored: [],
       currentUser: '',
       accounts: [],
       syncIntervalMin: 5,
@@ -34,6 +36,7 @@ function defaultData() {
       cashFloat: 150,
       clocks: ['Europe/Paris', 'Europe/London', 'America/New_York', 'Asia/Tokyo'],
       sound: true,
+      uiZoom: 1,
     },
     // L'ordre compte : la première catégorie dont un mot-clé correspond l'emporte.
     categories: [
@@ -62,6 +65,8 @@ function defaultData() {
         ['newsletter', 'se désabonner', 'désinscrire', 'unsubscribe', 'promotion', 'webinar', 'offre spéciale']),
     ],
     mails: [],
+    sent: [],
+    clients: [],
     handover: [],
     tasks: [],
     templates: [
@@ -86,8 +91,8 @@ function defaultData() {
     luggage: [],
     maintenance: [],
     faq: [
-      { id: id(), question: 'Heure du petit-déjeuner ?', answer: 'À compléter : ex. 7h00 – 10h30 en semaine, 7h30 – 11h00 le week-end.', tags: 'hôtel', createdAt: now() },
-      { id: id(), question: 'Code wifi ?', answer: 'À compléter.', tags: 'hôtel', createdAt: now() },
+      { id: id(), question: 'Heure du petit-déjeuner ?', answer: 'À compléter : ex. 7h00 – 10h30 en semaine, 7h30 – 11h00 le week-end.', createdAt: now() },
+      { id: id(), question: 'Code wifi ?', answer: 'À compléter.', createdAt: now() },
     ],
     checklists: [
       { id: id(), name: 'Ouverture (matin)', items: ['Lire le cahier de passation', 'Vérifier les mails non traités', 'Compter le fond de caisse', 'Imprimer la liste des arrivées / départs', 'Vérifier les réveils et taxis du jour'], createdAt: now() },

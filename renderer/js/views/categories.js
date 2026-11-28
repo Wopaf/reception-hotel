@@ -54,11 +54,12 @@
   }
 
   App.register('categories', {
-    title: 'Catégories et mots-clés', icon: 'tags',
+    title: 'Catégories et mots-clés', icon: 'tags', parent: 'mails',
     async render(el) {
       App.categories = await App.db.list('categories');
       const list = App.categories;
       el.innerHTML = `
+        <button class="btn btn-ghost back-link" data-back>${App.icon('arrow-left')} Retour aux mails</button>
         <div class="card">
           <div class="card-head"><h2>Comment ça marche ?</h2></div>
           <p class="muted small" style="margin:0 0 6px">
@@ -77,7 +78,7 @@
           <button class="btn btn-primary" data-new>+ Nouvelle catégorie</button>
           <span class="spacer"></span>
           <span id="reclass-hint" class="small muted" ${dirty ? '' : 'hidden'}>Modifications enregistrées.</span>
-          <button class="btn" data-reclass>${App.icon('refresh-ccw')} Appliquer aux mails déjà reçus</button>
+          <button class="btn" data-reclass title="Réappliquer les mots-clés à tous les mails déjà reçus (sauf ceux classés à la main)">${App.icon('refresh-ccw')} Reclasser les mails</button>
         </div>
         <div data-cards>${list.map((c, i) => cardHtml(c, i, list.length)).join('')}</div>`;
       bind(el);
@@ -92,6 +93,7 @@
   });
 
   function bind(el) {
+    el.querySelector('[data-back]').addEventListener('click', () => App.go('mails'));
     const find = (target) => {
       const card = target.closest('.cat-card');
       return card ? App.categories.find((c) => c.id === card.dataset.id) : null;
