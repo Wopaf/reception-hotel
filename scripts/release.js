@@ -41,8 +41,21 @@ if (!out(`git tag --list v${version}`)) run(`git tag v${version}`);
 run('git push -q');
 run('git push -q --tags');
 
-// 5. Construction de l'installateur et publication de la « Release » GitHub
+// 5. Création de la « Release » en brouillon AVANT la construction.
+//    Sinon electron-builder envoie les fichiers en parallèle et peut créer deux releases.
+const repo = require(path.join(root, 'package.json')).build.publish[0];
+const slug = `${repo.owner}/${repo.repo}`;
+const exists = (() => { try { out(`gh release view v${version} -R ${slug} --json tagName`); return true; } catch { return false; } })();
+if (exists) run(`gh release edit v${version} -R ${slug} --draft --notes-file release-notes.md`, { stdio: 'ignore' });
+else run(`gh release create v${version} -R ${slug} --draft --title "${version}" --notes-file release-notes.md`, { stdio: 'ignore' });
+
+// 6. Construction de l'installateur et envoi des fichiers dans le brouillon
 run('npx electron-builder --win --publish always', { env: { ...process.env, GH_TOKEN: token } });
 
-const repo = require(path.join(root, 'package.json')).build.publish[0];
-console.log(`\n✔ Version ${version} publiée : https://github.com/${repo.owner}/${repo.repo}/releases/tag/v${version}\n`);
+// 7. Vérification puis publication du brouillon
+const assets = JSON.parse(out(`gh release view v${version} -R ${slug} --json assets`)).assets.map((a) => a.name);
+if (!assets.includes('latest.yml') || !assets.some((a) => a.endsWith('.exe'))) {
+  fail(`Fichiers manquants dans la release (${assets.join(', ')}). Elle reste en brouillon : relancez « npm run release -- current ».`);
+}
+run(`gh release edit v${version} -R ${slug} --draft=false --latest`, { stdio: 'ignore' });
+console.log(`\n✔ Version ${version} publiée : https://github.com/${slug}/releases/tag/v${version}\n`);

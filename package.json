@@ -35,7 +35,7 @@
         "provider": "github",
         "owner": "Wopaf",
         "repo": "reception-hotel",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ],
     "releaseInfo": {
