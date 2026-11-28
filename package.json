@@ -1,0 +1,59 @@
+{
+  "name": "reception-hotel",
+  "productName": "Réception Hôtel",
+  "version": "1.0.0",
+  "description": "Application de réception d'hôtel : suivi des mails, passation, tâches et outils pratiques",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "selftest": "electron . --selftest",
+    "dist": "electron-builder --win --publish never",
+    "icons": "node scripts/build-icons.js",
+    "release": "node scripts/release.js"
+  },
+  "build": {
+    "appId": "local.reception.hotel",
+    "productName": "Réception Hôtel",
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "renderer/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Réception Hôtel"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Wopaf",
+        "repo": "reception-hotel",
+        "releaseType": "release"
+      }
+    ],
+    "releaseInfo": {
+      "releaseNotesFile": "release-notes.md"
+    }
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "imapflow": "^2.12.2",
+    "mailparser": "^3.15.0"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
+    "lucide-static": "^1.83.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Wopaf/reception-hotel.git"
+  }
+}
