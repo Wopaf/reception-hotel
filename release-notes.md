@@ -15,5 +15,9 @@
 - Répertoire, infos clients, modèles de réponses
 - Comptage de caisse, taxe de séjour, devises, horloges du monde
 
+### Apparence
+- Thème **noir, blanc et crème**, aux polices de l'hôtel
+- Pictogrammes au trait et coins droits
+
 ### Mises à jour
 - Une pastille **Mise à jour** apparaît en haut quand une nouvelle version est prête

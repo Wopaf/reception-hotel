@@ -38,11 +38,11 @@
     const count = (fn) => open.filter(fn).length || '';
     const known = new Set(App.categories.map((c) => c.id));
     const row = (id, color, name, n) =>
-      `<button class="cat-btn ${state.cat === id ? 'active' : ''}" data-cat="${id}">${color ? `<span class="dot" style="background:${color}"></span>` : '<span class="dot" style="background:transparent;border:1px solid #b8c0cc"></span>'}${esc(name)}<span class="n">${n}</span></button>`;
+      `<button class="cat-btn ${state.cat === id ? 'active' : ''}" data-cat="${id}">${color ? `<span class="dot" style="background:${color}"></span>` : '<span class="dot dot-empty"></span>'}${esc(name)}<span class="n">${n}</span></button>`;
     return [
       row('all', '', 'Toutes les catégories', count(() => true)),
       ...App.categories.filter((c) => c.enabled !== false).map((c) => row(c.id, c.color, c.name, count((m) => m.categoryId === c.id))),
-      row('none', '#b8c0cc', 'Non classés', count((m) => !known.has(m.categoryId))),
+      row('none', '', 'Non classés', count((m) => !known.has(m.categoryId))),
     ].join('') + `<div style="margin-top:12px"><button class="btn btn-sm" data-edit-cats>${App.icon('pencil')} Modifier les mots-clés</button></div>`;
   }
 
@@ -58,8 +58,7 @@
     if (!items.length) return '<div class="empty">Aucun mail ne correspond.</div>';
     const shown = items.slice(0, 400);
     return shown.map((m) => {
-      const c = App.categories.find((x) => x.id === m.categoryId);
-      return `<div class="mail-item ${m.id === state.selected ? 'active' : ''} ${m.status === 'done' ? 'st-done-row' : ''}" data-id="${esc(m.id)}" style="border-left-color:${c ? c.color : '#d5dae2'}">
+      return `<div class="mail-item ${m.id === state.selected ? 'active' : ''} ${m.status === 'done' ? 'st-done-row' : ''}" data-id="${esc(m.id)}">
         <div class="top"><span class="from ellipsis">${esc(m.fromName || m.from)}</span><span class="small muted nowrap">${App.fmtShort(m.date)}</span></div>
         <div class="subj ellipsis">${esc(m.subject)}</div>
         <div class="row small">${App.catPill(m.categoryId)} ${m.status !== 'todo' ? App.statusPill(m.status) : ''} ${m.assignee ? `<span class="muted">${App.icon('user')} ${esc(m.assignee)}</span>` : ''} ${m.attachments?.length ? '<span class="muted">' + App.icon('paperclip') + '</span>' : ''}</div>

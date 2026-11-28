@@ -18,7 +18,7 @@
   function cardHtml(c, i, total) {
     const f = c.fields || {};
     return `
-      <div class="card cat-card" data-id="${c.id}" style="border-left-color:${c.color}">
+      <div class="card cat-card" data-id="${c.id}">
         <div class="card-head">
           <div class="row">
             <input type="color" value="${c.color}" data-color title="Couleur">
@@ -172,7 +172,7 @@
       const t = e.target;
       if (t.dataset.add !== undefined) return;
       if ('name' in t.dataset) cat.name = t.value.trim() || cat.name;
-      else if ('color' in t.dataset) { cat.color = t.value; t.closest('.cat-card').style.borderLeftColor = t.value; }
+      else if ('color' in t.dataset) cat.color = t.value;
       else if (t.dataset.field) cat.fields = { ...cat.fields, [t.dataset.field]: t.checked };
       else if ('notify' in t.dataset) cat.notify = t.checked;
       else if ('enabled' in t.dataset) cat.enabled = t.checked;

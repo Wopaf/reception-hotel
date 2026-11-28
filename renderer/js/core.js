@@ -113,8 +113,8 @@
   };
   App.catPill = (catId) => {
     const c = App.categories.find((x) => x.id === catId);
-    if (!c) return '<span class="pill"><span class="dot" style="background:#b8c0cc"></span>Non classé</span>';
-    return `<span class="pill" style="background:${c.color}1f;color:${c.color}"><span class="dot" style="background:${c.color}"></span>${App.esc(c.name)}</span>`;
+    if (!c) return '<span class="pill"><span class="dot dot-empty"></span>Non classé</span>';
+    return `<span class="pill"><span class="dot" style="background:${c.color}"></span>${App.esc(c.name)}</span>`;
   };
 
   // ---------- Liste des membres de l'équipe (auto-complétion) ----------

@@ -21,7 +21,7 @@
           <option value="outlook" ${provider === 'outlook' ? 'selected' : ''}>Outlook / Hotmail / Microsoft 365</option>
           <option value="imap" ${provider === 'imap' ? 'selected' : ''}>Autre (IMAP)</option>
         </select></label>
-        <div class="full small" style="background:#f4f8ff;border:1px solid #d6e4fb;border-radius:8px;padding:10px;line-height:1.5" data-help>${HELP[provider]}</div>
+        <div class="full small" style="background:var(--sand-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px;line-height:1.5" data-help>${HELP[provider]}</div>
         <label class="field"><span>Nom affiché *</span><input type="text" name="label" value="${esc(acc.label || '')}" placeholder="Ex. : Réservations Gmail" required></label>
         <label class="field"><span>Adresse e-mail *</span><input type="email" name="user" value="${esc(acc.user || '')}" required></label>
         <div class="full form" data-pw style="padding:0">
