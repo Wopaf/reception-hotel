@@ -14,6 +14,7 @@ const NAMES = [
   'download', 'sparkles', 'circle-check', 'rotate-cw', 'info', 'eye', 'ellipsis', 'arrow-left', 'chevrons-up-down', 'archive', 'calendar',
   'folder-open', 'folder-plus', 'minus', 'inbox', 'mail-plus', 'chevron-right', 'external-link', 'chevron-left', 'calendar-days', 'shield-alert', 'archive-restore', 'search',
   'bold', 'italic', 'underline', 'strikethrough', 'list', 'list-ordered', 'indent-decrease', 'indent-increase', 'link', 'remove-formatting', 'undo-2', 'redo-2', 'image',
+  'scissors', 'clipboard-paste', 'text-select', 'book-plus', 'image-down',
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', 'lucide-static', 'icons');

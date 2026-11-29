@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, dialog, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, dialog, nativeImage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -12,11 +12,14 @@ const { createUpdater } = require('./src/updater');
 const outgoing = require('./src/outgoing');
 const { Clients } = require('./src/clients');
 const { htmlToRich, sanitizeMailHtml } = require('./src/richtext');
+const { MailHtmlStore } = require('./src/mailhtml');
 
 const SELFTEST = process.argv.includes('--selftest');
 if (SELFTEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'reception-selftest-')));
 
-app.setAppUserModelId('local.reception.hotel');
+// Identifiant Windows de l'app (barre des tâches, notifications). La version de développement et les tests
+// (lancés avec electron.exe) en ont un autre, sinon Windows leur associe l'icône d'Electron à la place du logo.
+app.setAppUserModelId(app.isPackaged ? 'local.reception.hotel' : 'local.reception.hotel.dev');
 
 let win;
 let store;
@@ -24,6 +27,7 @@ let mail;
 let clients;
 let syncTimer;
 let updater;
+let ctxParams = null; // dernier clic droit (ce qu'il y avait sous la souris)
 
 // ---------- Chiffrement des mots de passe (DPAPI Windows via safeStorage) ----------
 const secrets = {
@@ -43,6 +47,49 @@ const secrets = {
     return '';
   },
 };
+
+// ---------- Menu du clic droit ----------
+// Selon ce qu'il y a sous la souris : texte sélectionné, champ de saisie, image, lien, faute d'orthographe.
+function contextMenu(p) {
+  ctxParams = p;
+  const items = [];
+  const add = (id, label, icon, enabled = true) => items.push({ id, label, icon, enabled: !!enabled });
+  const sep = () => { if (items.length && items[items.length - 1] !== '-') items.push('-'); };
+  const f = p.editFlags || {};
+  if (p.isEditable && p.misspelledWord) {
+    const sugg = (p.dictionarySuggestions || []).slice(0, 5);
+    for (const w of sugg) add('fix:' + w, w, 'spell-check');
+    if (!sugg.length) add('none', 'Aucune suggestion', 'spell-check', false);
+    add('learn', `Ajouter « ${p.misspelledWord} » au dictionnaire`, 'book-plus');
+    sep();
+  }
+  const link = /^(https?:|mailto:)/i.test(p.linkURL || '') ? p.linkURL : '';
+  if (link) {
+    add('openLink', /^mailto:/i.test(link) ? 'Écrire à cette adresse…' : 'Ouvrir le lien…', 'external-link');
+    add('copyLink', /^mailto:/i.test(link) ? 'Copier l’adresse mail' : 'Copier l’adresse du lien', 'link');
+    sep();
+  }
+  if (p.mediaType === 'image' && p.srcURL) {
+    add('copyImage', 'Copier l’image', 'image');
+    add('saveImage', 'Enregistrer l’image sous…', 'image-down');
+    if (/^https?:/i.test(p.srcURL)) add('copyImageUrl', 'Copier l’adresse de l’image', 'link');
+    sep();
+  }
+  if (p.isEditable) {
+    add('undo', 'Annuler', 'undo-2', f.canUndo);
+    add('redo', 'Rétablir', 'redo-2', f.canRedo);
+    sep();
+    add('cut', 'Couper', 'scissors', f.canCut);
+    add('copy', 'Copier', 'copy', f.canCopy);
+    add('paste', 'Coller', 'clipboard-paste', f.canPaste);
+    sep();
+    add('selectAll', 'Tout sélectionner', 'text-select', f.canSelectAll);
+  } else if ((p.selectionText || '').trim()) {
+    add('copy', 'Copier', 'copy');
+  }
+  while (items[items.length - 1] === '-') items.pop();
+  if (items.length) emit('ctx:menu', { items, x: p.x, y: p.y, linkURL: link, linkText: p.linkText || '' });
+}
 
 function emit(event, payload) {
   if (win && !win.isDestroyed()) win.webContents.send('event', event, payload);
@@ -163,10 +210,12 @@ function registerIpc() {
     if (i >= 0) list[i] = acc; else list.push(acc);
     mail.tokens.delete(acc.id);
     store.save();
+    if (!SELFTEST) mail.watchAll(); // réception instantanée avec les nouveaux réglages
     return publicAccount(acc);
   });
   handle('accounts:remove', (id) => {
     store.data.settings.accounts = store.data.settings.accounts.filter((a) => a.id !== id);
+    mail.unwatch(id);
     mail.prune();
     store.save();
     emit('mails:changed', {});
@@ -230,6 +279,7 @@ function registerIpc() {
       if (i >= 0) list[i] = acc; else list.push(acc);
       store.save();
       mail.syncAll().catch(() => {});
+      if (!SELFTEST) mail.watchAll();
       return { ok: true, account: publicAccount(acc), messages: res.messages, unseen: res.unseen, smtpError };
     } catch (err) {
       mail.tokens.delete(acc.id);
@@ -247,6 +297,10 @@ function registerIpc() {
   handle('sent:list', () => (store.data.sent || []).map(({ text, rich, ...m }) => m));
   handle('sent:get', (id) => (store.data.sent || []).find((x) => x.id === id) || null);
   handle('mail:get', (id) => store.data.mails.find((m) => m.id === id) || null);
+  // Version HTML d'origine (affichage fidèle). null si le mail n'en a pas ou si le serveur est injoignable.
+  handle('mail:html', async (kind, id) => {
+    try { return kind === 'entry' ? await mail.entryHtml(id) : await mail.htmlOf(kind === 'sent' ? 'sent' : 'mail', id); } catch (err) { console.error('[HTML]', err.message); return null; }
+  });
   handle('mail:update', (id, patch) => {
     const m = store.data.mails.find((x) => x.id === id);
     if (!m) return null;
@@ -344,6 +398,7 @@ function registerIpc() {
       try { await outgoing.purge(mail, acc, m); } catch (err) { throw new Error('Suppression impossible : ' + humanError(err)); }
     }
     store.data.mails = store.data.mails.filter((x) => x.id !== id);
+    // (sa version HTML est effacée au prochain ménage, sauf si un dossier client la garde)
     store.save();
     return true;
   });
@@ -405,6 +460,15 @@ function registerIpc() {
     return null;
   });
   if (SELFTEST) {
+    // Tests : vrai clic droit à un endroit de la fenêtre, et lecture du presse-papiers.
+    handle('test:rightclick', (x, y) => {
+      const z = win.webContents.getZoomFactor();
+      const pos = { x: Math.round(x * z), y: Math.round(y * z), button: 'right', clickCount: 1 };
+      win.webContents.sendInputEvent({ type: 'mouseDown', ...pos });
+      win.webContents.sendInputEvent({ type: 'mouseUp', ...pos });
+      return true;
+    });
+    handle('test:clipboard', () => clipboard.readText());
     handle('update:simulate', () => emit('update:state', {
       status: 'ready', current: app.getVersion(), version: '9.9.9', percent: 100,
       notes: '<h2>Nouveautés</h2><ul><li><strong>Nouvel écran</strong> de test</li><li>Correction <a href="https://exemple.com" onclick="alert(1)">lien</a></li></ul><script>alert(1)</script><img src=x onerror=alert(1)>',
@@ -444,6 +508,23 @@ function registerIpc() {
   // ---------- Taille de l'interface (zoom global) ----------
   handle('ui:zoom', (factor) => setZoom(factor));
 
+  // Action choisie dans le menu du clic droit (affiché par l'interface, au style de l'application).
+  handle('ctx:do', (id) => {
+    const wc = win?.webContents;
+    const p = ctxParams;
+    if (!wc || !p) return false;
+    if (String(id).startsWith('fix:')) { wc.replaceMisspelling(String(id).slice(4)); return true; }
+    switch (id) {
+      case 'undo': case 'redo': case 'cut': case 'copy': case 'paste': case 'selectAll': wc[id](); break;
+      case 'learn': wc.session.addWordToSpellCheckerDictionary(p.misspelledWord); break;
+      case 'copyImage': wc.copyImageAt(p.x, p.y); break;
+      case 'saveImage': wc.downloadURL(p.srcURL); break;
+      case 'copyImageUrl': clipboard.writeText(p.srcURL); break;
+      case 'copyLink': clipboard.writeText(p.linkURL.replace(/^mailto:/i, '').split('?')[0]); break;
+      default: return false;
+    }
+    return true;
+  });
   handle('open:external', (url) => {
     if (/^(https?:|mailto:|tel:)/i.test(url)) shell.openExternal(url);
     return true;
@@ -468,7 +549,7 @@ function bannerPath() {
 }
 
 function setZoom(factor) {
-  const f = Math.round(Math.min(1.15, Math.max(0.85, Number(factor) || 1)) * 100) / 100;
+  const f = Math.round(Math.min(1.2, Math.max(0.8, Number(factor) || 1)) * 10) / 10;
   store.data.settings.uiZoom = f;
   store.save();
   if (win && !win.isDestroyed()) win.webContents.setZoomFactor(f);
@@ -501,6 +582,7 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.on('context-menu', (_e, p) => contextMenu(p));
 
   if (SELFTEST) {
     win.webContents.on('console-message', async (e) => {
@@ -528,8 +610,8 @@ function createWindow() {
   win.webContents.on('before-input-event', (e, input) => {
     if (!input.control || input.type !== 'keyDown') return;
     const cur = Number(store.data.settings.uiZoom) || 1;
-    if (['+', '=', 'Add'].includes(input.key)) { e.preventDefault(); setZoom(cur + 0.05); }
-    else if (['-', 'Subtract'].includes(input.key)) { e.preventDefault(); setZoom(cur - 0.05); }
+    if (['+', '=', 'Add'].includes(input.key)) { e.preventDefault(); setZoom(cur + 0.1); }
+    else if (['-', 'Subtract'].includes(input.key)) { e.preventDefault(); setZoom(cur - 0.1); }
     else if (input.key === '0') { e.preventDefault(); setZoom(1); }
   });
 
@@ -539,7 +621,7 @@ function createWindow() {
 app.whenReady().then(() => {
   store = new Store(app.getPath('userData'));
   clients = new Clients(store);
-  mail = new MailService({ store, secrets, emit, notify, afterSync: () => { if (clients.update()) emit('clients:changed', {}); } });
+  mail = new MailService({ store, secrets, emit, notify, html: new MailHtmlStore(app.getPath('userData')), afterSync: () => { if (clients.update()) emit('clients:changed', {}); } });
   if (SELFTEST) {
     require('./src/demo').seedDemo(store).forEach((l) => console.log('[classement] ' + l));
     store.data.settings.clientsAutoRemoved = true;
@@ -555,10 +637,11 @@ app.whenReady().then(() => {
   if (!SELFTEST) {
     scheduleSync();
     setTimeout(() => mail.syncAll().catch((e) => console.error(e)), 3000);
+    setTimeout(() => mail.watchAll(), 5000); // réception instantanée des nouveaux mails
     setInterval(checkReminders, 20000);
     setTimeout(checkReminders, 2000);
   }
 });
 
-app.on('before-quit', () => { if (store) store.flush(); });
+app.on('before-quit', () => { if (store) store.flush(); if (mail) mail.unwatchAll(); });
 app.on('window-all-closed', () => app.quit());

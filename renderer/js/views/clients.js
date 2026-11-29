@@ -73,7 +73,7 @@
           ${e.attachments?.length ? `<span class="muted">Pièces</span><span>${App.icon('paperclip')} ${e.attachments.map(esc).join(', ')}</span>` : ''}
           ${e.source === 'manual' ? `<span class="muted">Ajout</span><span>Ajouté à la main${e.addedBy ? ' par ' + esc(e.addedBy) : ''}</span>` : ''}
         </div>
-        <div class="mail-body pre">${App.mailBodyHtml(e)}</div>
+        <div class="mail-body pre"${e.mailId || (e.ref && !String(e.ref).startsWith('manual:')) ? ` data-html-kind="entry" data-html-id="${esc(e.id)}"` : ''}>${App.mailBodyHtml(e)}</div>
       </div>
       <div class="mail-actions">
         <div class="mact-row">
@@ -192,7 +192,8 @@
     title: 'Dossiers', icon: 'folder-open', fit: true,
     async render(el) {
       await App.loadMails();
-      const all = (await App.call('clients:list')).sort((a, b) => a.name.localeCompare(b.name, 'fr'));
+      // Dossiers rangés par dernière activité : le dernier mail reçu ou envoyé en haut.
+      const all = (await App.call('clients:list')).sort((a, b) => String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.name.localeCompare(b.name, 'fr'));
       if (state.selected && !all.some((c) => c.id === state.selected)) state.selected = null;
       if (!state.selected && all.length) state.selected = all[0].id;
       const c = state.selected ? await App.call('clients:get', state.selected) : null;

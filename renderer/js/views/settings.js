@@ -41,9 +41,8 @@
           <div class="card-head"><h2>${App.icon('eye')} Affichage</h2></div>
           <div class="row" style="flex-wrap:wrap;gap:14px">
             <span>Taille de l'interface</span>
-            <div class="seg" data-zoom>${[[0.9, 'Très petite'], [0.95, 'Petite'], [1, 'Normale'], [1.05, 'Grande'], [1.1, 'Très grande']].map(([v, l]) =>
-              `<button type="button" class="seg-btn ${Math.abs((s.uiZoom || 1) - v) < 0.01 ? 'on' : ''}" data-z="${v}" title="${Math.round(v * 100)} %">${l}</button>`).join('')}</div>
-            <span class="small muted" data-zoom-pct>${Math.round((s.uiZoom || 1) * 100)} %</span>
+            <div class="seg" data-zoom>${[0.8, 0.9, 1, 1.1, 1.2].map((v) =>
+              `<button type="button" class="seg-btn ${Math.abs((s.uiZoom || 1) - v) < 0.01 ? 'on' : ''}" data-z="${v}" title="${v === 1 ? 'Taille normale' : `Taille de l’interface : ${Math.round(v * 100)} %`}">${Math.round(v * 100)} %</button>`).join('')}</div>
           </div>
           <p class="small muted" style="margin:10px 0 0">Agrandit ou réduit tout l'affichage (textes, boutons, listes). Raccourcis clavier : <span class="kbd">Ctrl</span> + <span class="kbd">+</span> pour agrandir, <span class="kbd">Ctrl</span> + <span class="kbd">−</span> pour réduire, <span class="kbd">Ctrl</span> + <span class="kbd">0</span> pour revenir à la normale.</p>
         </div>

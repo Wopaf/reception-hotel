@@ -85,6 +85,49 @@
     return a ? a.label : '';
   }
 
+  // Intertitre de date de la liste : Aujourd'hui, Hier, Cette semaine, puis le mois.
+  const dayStart = (d) => { const x = new Date(d); x.setHours(0, 0, 0, 0); return x.getTime(); };
+  function groupOf(v) {
+    const d = new Date(v);
+    if (isNaN(d)) return 'Date inconnue';
+    const today = dayStart(new Date());
+    const day = dayStart(d);
+    if (day >= today) return 'Aujourd’hui';
+    if (day >= today - 86400000) return 'Hier';
+    if (day >= today - 6 * 86400000) return 'Cette semaine';
+    const m = d.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' });
+    return m.charAt(0).toUpperCase() + m.slice(1);
+  }
+  // Heure seule pour aujourd'hui et hier (l'intertitre donne le jour), sinon jour + date.
+  function listDate(v) {
+    const d = new Date(v);
+    if (isNaN(d)) return '';
+    if (dayStart(d) >= dayStart(new Date()) - 86400000) return App.fmtTime(d);
+    return d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  // Liste avec un intertitre à chaque changement de période.
+  function grouped(items, row) {
+    let last = null;
+    return items.map((x) => {
+      const g = groupOf(x.date);
+      const head = g !== last ? `<div class="mail-group">${esc(g)}</div>` : '';
+      last = g;
+      return head + row(x);
+    }).join('');
+  }
+
+  // Pastille aux initiales de l'expéditeur, toujours de la même couleur pour une même adresse.
+  const AVATAR_COLORS = ['#8a6f5a', '#5f7a6b', '#6b6f8f', '#8f6a6a', '#7a7652', '#5d7d8a', '#8a6a84', '#6f8a5d', '#9a7b4f', '#5f6f7a'];
+  App.avatarHtml = (name, email, cls = '') => {
+    const base = String(name || email || '?').replace(/<[^>]*>/g, '').replace(/["'«»]/g, '').trim();
+    const words = (name ? base.split(/\s+/) : base.split('@')[0].split(/[._-]+/)).filter((w) => /\p{L}|\d/u.test(w));
+    const first = (w) => (w.match(/[\p{L}\d]/u) || ['?'])[0];
+    const ini = (words.length > 1 && name ? first(words[0]) + first(words[words.length - 1]) : first(words[0] || '?')).toUpperCase();
+    let h = 0;
+    for (const c of String(email || base).toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+    return `<span class="avatar ${cls}" style="background:${AVATAR_COLORS[h % AVATAR_COLORS.length]}" aria-hidden="true">${esc(ini)}</span>`;
+  };
+
   function listHtml(items) {
     if (!state.mails.length) {
       return `<div class="empty">Aucun mail pour l'instant.<br><br>${App.settings.accounts.length ? 'Cliquez sur « Actualiser ».' : '<button class="btn btn-primary" data-go-settings>Connecter une boîte mail</button>'}</div>`;
@@ -97,13 +140,13 @@
       return '<div class="empty">Aucun mail ne correspond.</div>';
     }
     const shown = items.slice(0, 400);
-    return shown.map((m) => {
-      return `<div class="mail-item ${m.id === state.selected ? 'active' : ''} ${m.status === 'done' ? 'st-done-row' : ''}" data-id="${esc(m.id)}">
-        <div class="top"><span class="from ellipsis">${esc(m.fromName || m.from)}</span><span class="small muted nowrap">${App.fmtShort(m.date)}</span></div>
-        <div class="subj ellipsis">${esc(m.subject)}</div>
-        <div class="row small">${App.catPill(m.categoryId)} ${m.status !== 'todo' ? App.statusPill(m.status) : ''} ${m.assignee ? `<span class="muted">${App.icon('user')} ${esc(m.assignee)}</span>` : ''} ${m.attachments?.length ? '<span class="muted">' + App.icon('paperclip') + '</span>' : ''} ${m.replied ? '<span class="muted" title="Réponse envoyée">' + App.icon('reply') + '</span>' : ''}</div>
-      </div>`;
-    }).join('') + (items.length > shown.length ? `<div class="empty small">${items.length - shown.length} mails plus anciens non affichés : affinez la recherche.</div>` : '');
+    return grouped(shown, (m) => `<div class="mail-item ${m.id === state.selected ? 'active' : ''} ${m.status === 'done' ? 'st-done-row' : ''}" data-id="${esc(m.id)}">
+        ${App.avatarHtml(m.fromName, m.from)}
+        <div class="mi-main">
+          <div class="top"><span class="from ellipsis">${esc(m.fromName || m.from)}</span><span class="mi-date nowrap">${listDate(m.date)}</span></div>
+          <div class="subj ellipsis">${esc(m.subject)}</div>
+        </div>
+      </div>`) + (items.length > shown.length ? `<div class="empty small">${items.length - shown.length} mails plus anciens non affichés : affinez la recherche.</div>` : '');
   }
 
   // Date et heure de réception / d'envoi, en haut à droite du mail.
@@ -130,20 +173,35 @@
       <div class="mail-scroll" data-scroll>
         ${m.box ? `<div class="box-banner">${App.icon(BOX_ICON[m.box])}<span>${BOX_STATE[m.box]}${m.movedAt ? ' le ' + App.fmtDateTime(m.movedAt) : ''}${m.serverFolder ? ` · dossier « ${esc(m.serverFolder)} » de la boîte mail` : ''}</span></div>` : ''}
         <div class="mail-head"><h2>${esc(m.subject)}</h2>${mailDate(m.date, 'Reçu')}</div>
-        <div class="meta meta3 ${state.metaOpen ? 'open' : ''}" data-meta>
-          <button type="button" class="meta-toggle" data-meta-toggle title="Afficher le destinataire, la date et la boîte">${App.icon('chevron-right')}</button><span class="muted">De</span><span>${esc(m.fromName)} &lt;${esc(m.from)}&gt;</span>
-          <span class="meta-x"></span><span class="muted meta-x">À</span><span class="ellipsis meta-x">${esc(m.to)}</span>
-          <span class="meta-x"></span><span class="muted meta-x">Date</span><span class="meta-x">${App.fmtDateTime(m.date)}</span>
-          <span class="meta-x"></span><span class="muted meta-x">Boîte</span><span class="meta-x">${esc(acc ? acc.label : '')}</span>
-          <span class="meta-x"></span><span class="muted meta-x">Catégorie</span><span class="meta-x">${esc(why)}</span>
-          ${m.attachments?.length ? `<span></span><span class="muted">Pièces</span><span>${App.icon('paperclip')} ${m.attachments.map(esc).join(', ')}</span>` : ''}
-          ${m.replied ? `<span></span><span class="muted">Réponse</span><span>${App.icon('reply')} envoyée le ${App.fmtDateTime(m.replied.at)}${m.replied.by ? ' par ' + esc(m.replied.by) : ''}</span>` : ''}
+        <div class="sender-wrap ${state.metaOpen ? 'open' : ''}" data-meta>
+          <div class="sender">
+            ${App.avatarHtml(m.fromName, m.from, 'avatar-lg')}
+            <div class="sender-txt">
+              <div class="sender-name ellipsis">${esc(m.fromName || m.from)}</div>
+              ${m.fromName ? `<div class="sender-addr ellipsis">${esc(m.from)}</div>` : ''}
+            </div>
+            <button type="button" class="meta-toggle" data-meta-toggle title="Afficher le destinataire, la date, la boîte et la catégorie">Détails ${App.icon('chevron-down')}</button>
+          </div>
+          <div class="meta sender-meta">
+            <span class="muted meta-x">À</span><span class="ellipsis meta-x">${esc(m.to)}</span>
+            <span class="muted meta-x">Date</span><span class="meta-x">${App.fmtDateTime(m.date)}</span>
+            <span class="muted meta-x">Boîte</span><span class="meta-x">${esc(acc ? acc.label : '')}</span>
+            <span class="muted meta-x">Catégorie</span><span class="meta-x">${esc(why)}</span>
+            ${m.attachments?.length ? `<span class="muted">Pièces</span><span>${App.icon('paperclip')} ${m.attachments.map(esc).join(', ')}</span>` : ''}
+            ${m.replied ? `<span class="muted">Réponse</span><span>${App.icon('reply')} envoyée le ${App.fmtDateTime(m.replied.at)}${m.replied.by ? ' par ' + esc(m.replied.by) : ''}</span>` : ''}
+          </div>
         </div>
         ${showNote ? `<div class="note-box" title="Note interne, visible seulement par l'équipe">${App.icon('notebook-pen')}<textarea data-f="note" rows="1" data-autogrow placeholder="Note interne pour l'équipe : rappelé le client, en attente de sa réponse…">${esc(m.note)}</textarea></div>` : ''}
-        <div class="mail-body pre">${App.mailBodyHtml(m)}</div>
+        <div class="mail-body pre"${m.htmlChecked && !m.htmlKey ? '' : ` data-html-kind="mail" data-html-id="${esc(m.id)}"`}>${App.mailBodyHtml(m)}</div>
       </div>
       <div class="mail-actions">
         <div class="mact-row">
+          ${m.box ? '' : `<div class="seg" role="group" aria-label="Statut">
+            ${STATUSES.map(([v, l, , tip]) => `<button type="button" class="seg-btn ${m.status === v ? 'on' : ''}" data-status="${v}" title="${tip}">${l}</button>`).join('')}
+          </div>`}
+          <span class="spacer"></span>
+          ${m.box ? '' : `<label class="chip-select" title="Pris en charge par"><span class="chip-label">${App.icon('user')}</span><select data-f="assignee"><button type="button"><selectedcontent></selectedcontent>${App.icon('chevron-down')}</button>${App.staffOptions(m.assignee, 'Personne')}</select></label>
+          <label class="chip-select" title="Catégorie — ${esc(why)}"><span class="chip-label">${App.icon('tags')}</span><select data-f="categoryId"><button type="button"><selectedcontent></selectedcontent>${App.icon('chevron-down')}</button>${catOpts.map((o) => `<option value="${o.value}" ${o.value === (m.categoryId || '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>`}
           ${m.box === 'trash' ? '' : `<button type="button" class="btn btn-primary" data-act="reply">${App.icon('reply')} Répondre</button>`}
           ${m.box ? `<button type="button" class="btn" data-act="restore" title="Remettre ce mail dans les mails reçus">${App.icon('archive-restore')} Remettre dans Reçus</button>` : ''}
           ${m.box === 'trash' ? `<button type="button" class="btn btn-danger" data-act="purge" title="Effacer ce mail pour de bon">${App.icon('trash-2')} Supprimer définitivement</button>` : ''}
@@ -159,15 +217,7 @@
               ${m.box === 'trash' ? '' : `<button type="button" data-act="trash" class="danger">${App.icon('trash-2')} Supprimer</button>`}
             </div>
           </div>
-          <span class="spacer"></span>
-          ${m.box ? '' : `<div class="seg" role="group" aria-label="Statut">
-            ${STATUSES.map(([v, l, ic, tip]) => `<button type="button" class="seg-btn ${m.status === v ? 'on' : ''}" data-status="${v}" title="${l} — ${tip}">${App.icon(ic)}<span class="lbl">${l}</span></button>`).join('')}
-          </div>`}
         </div>
-        ${m.box ? '' : `<div class="mact-row">
-          <label class="chip-select" title="Pris en charge par"><span class="chip-label">${App.icon('user')}</span><select data-f="assignee">${App.staffOptions(m.assignee, 'Personne')}</select></label>
-          <label class="chip-select" title="Catégorie — ${esc(why)}"><span class="chip-label">${App.icon('tags')}</span><select data-f="categoryId">${catOpts.map((o) => `<option value="${o.value}" ${o.value === (m.categoryId || '') ? 'selected' : ''}>${esc(o.label)}</option>`).join('')}</select></label>
-        </div>`}
       </div>`;
   }
 
@@ -237,7 +287,7 @@
           const t = templates.find((x) => x.id === e.target.value);
           if (t) {
             const filled = App.templateText(t, { nom: firstName, email: $('to').value.trim() });
-            editor.set(filled.body);
+            if (filled.html) editor.setHtml(filled.html); else editor.set(filled.body); // garde la mise en forme du modèle
             if (!$('subject').value.trim() && filled.subject) $('subject').value = filled.subject;
           } else editor.set(blank);
           refreshHint();
@@ -257,10 +307,16 @@
         if (missing.length) {
           // Envoi bloqué : message explicite dans la fenêtre, le mail reste ouvert.
           $('error').innerHTML = `${App.icon('triangle-alert')}<div><b>Envoi impossible : des variables n’ont pas été remplacées.</b><br>
-            Complétez ou supprimez dans le message : ${missing.map((v) => `<code>${esc(v)}</code>`).join(' ')}</div>`;
+            Complétez ou supprimez dans le message : ${missing.map((v) => `<button type="button" class="var-chip" data-flash="${esc(v)}" title="Montrer dans le message">${esc(v)}</button>`).join(' ')}</div>`;
           $('error').hidden = false;
+          // Un clic sur une variable du message d'erreur la fait clignoter dans le message.
+          $('error').onclick = (e) => {
+            const chip = e.target.closest('[data-flash]');
+            if (chip) editor.flashVars([chip.dataset.flash]);
+          };
           editor.highlightMissing(true);
           $('error').scrollIntoView({ block: 'nearest' });
+          editor.flashVars(missing);
           return false;
         }
         const btn = form.querySelector('[type=submit]');
@@ -316,12 +372,14 @@
     if (!items.length) {
       return `<div class="empty">${state.sent.length ? 'Aucun mail envoyé ne correspond.' : 'Aucun mail envoyé pour l’instant.<br><span class="small">Les mails du dossier « Envoyés » de la boîte apparaissent ici après chaque relève.</span>'}</div>`;
     }
-    return items.slice(0, 400).map((s) => `
+    return grouped(items.slice(0, 400), (s) => `
       <div class="mail-item ${s.id === state.selectedSent ? 'active' : ''}" data-id="${esc(s.id)}">
-        <div class="top"><span class="from ellipsis">${App.icon('send')} ${esc(s.toName || s.to)}</span><span class="small muted nowrap">${App.fmtShort(s.date)}</span></div>
-        <div class="subj ellipsis">${esc(s.subject)}</div>
-        <div class="small muted ellipsis">${esc(s.snippet)}</div>
-      </div>`).join('');
+        ${App.avatarHtml(s.toName && !s.toName.includes('@') ? s.toName : '', (String(s.to).match(/[^\s<>,"]+@[^\s<>,"]+/) || [s.to])[0])}
+        <div class="mi-main">
+          <div class="top"><span class="from ellipsis">${esc(s.toName || s.to)}</span><span class="mi-date nowrap">${listDate(s.date)}</span></div>
+          <div class="subj ellipsis">${esc(s.subject)}</div>
+        </div>
+      </div>`);
   }
 
   async function sentDetailHtml(id) {
@@ -341,7 +399,7 @@
           <span class="muted">Boîte</span><span>${esc(acc ? acc.label : '')} · ${esc(s.folder || '')}</span>
           ${s.attachments?.length ? `<span class="muted">Pièces</span><span>${App.icon('paperclip')} ${s.attachments.map(esc).join(', ')}</span>` : ''}
         </div>
-        <div class="mail-body pre">${App.mailBodyHtml(s)}</div>
+        <div class="mail-body pre"${s.htmlChecked && !s.htmlKey ? '' : ` data-html-kind="sent" data-html-id="${esc(s.id)}"`}>${App.mailBodyHtml(s)}</div>
       </div>`;
   }
 
@@ -439,6 +497,7 @@
       console.log('SHOT mails-link');
       await pause(400);
       App.$('.modal [data-close]').click();
+      await App.mailViewSelfTest(); // mail HTML : cadre isolé, sans scripts, mise en page conservée
       el.querySelector('[data-meta-toggle]').click();
       const host = App.$('#view');
       if (host.scrollHeight > host.clientHeight + 1) throw new Error(`la page Mails défile (${host.scrollHeight} > ${host.clientHeight})`);

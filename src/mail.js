@@ -16,8 +16,9 @@ const MAX_PER_SYNC = 300;
 const TEXT_LIMIT = 40000;
 
 class MailService {
-  constructor({ store, secrets, emit, notify, afterSync }) {
+  constructor({ store, secrets, emit, notify, afterSync, html }) {
     this.store = store;
+    this.html = html; // MailHtmlStore : version HTML d'origine des mails (affichage fidèle)
     this.secrets = secrets; // { encrypt(str), decrypt(str) }
     this.emit = emit; // (event, payload) => void
     this.notify = notify; // (title, body) => void
@@ -53,7 +54,7 @@ class MailService {
     return { user: acc.user, pass };
   }
 
-  async client(acc) {
+  async client(acc, extra = {}) {
     const client = new ImapFlow({
       host: acc.host,
       port: Number(acc.port) || 993,
@@ -61,6 +62,7 @@ class MailService {
       auth: await this.auth(acc),
       logger: false,
       socketTimeout: 90000,
+      ...extra,
     });
     client.on('error', (err) => console.error(`[IMAP ${acc.label}]`, err.message));
     await client.connect();
@@ -77,8 +79,72 @@ class MailService {
     }
   }
 
+  // ---------- Réception instantanée (IMAP IDLE) ----------
+  // Une connexion reste ouverte sur la boîte de réception de chaque compte : le serveur prévient dès
+  // qu'un mail arrive et l'application le relève aussitôt. Le relevé régulier reste en secours.
+  watchAll() {
+    this.watchers = this.watchers || new Map();
+    const active = this.settings.accounts.filter((a) => a.enabled !== false);
+    const ids = new Set(active.map((a) => a.id));
+    for (const [id, w] of [...this.watchers]) {
+      const acc = this.accountById(id);
+      if (!ids.has(id) || w.sig !== watchSig(acc)) this.unwatch(id); // compte supprimé ou modifié
+    }
+    for (const acc of active) if (!this.watchers.has(acc.id)) this.watch(acc);
+  }
+
+  watch(acc) {
+    const w = { stop: false, client: null, retry: 0, timer: null, seen: false, sig: watchSig(acc) };
+    this.watchers.set(acc.id, w);
+    const run = async () => {
+      if (w.stop) return;
+      let client = null;
+      try {
+        // IDLE relancé toutes les 4 minutes : certains serveurs coupent une connexion trop silencieuse.
+        client = await this.client(this.accountById(acc.id) || acc, { maxIdleTime: 4 * 60000, socketTimeout: 10 * 60000 });
+        w.client = client;
+        if (w.stop) { await client.logout().catch(() => {}); return; }
+        await client.mailboxOpen('INBOX', { readOnly: true });
+        w.retry = 0;
+        if (w.seen) this.kick(); // reconnecté (veille, coupure internet) : relève ce qui est arrivé entre-temps
+        w.seen = true;
+        client.on('exists', () => this.kick());
+        client.idle().catch(() => {}); // attente des nouveaux mails tout de suite (sinon au bout de 15 s)
+        await new Promise((resolve) => client.once('close', resolve));
+      } catch (err) {
+        console.error(`[Réception instantanée ${acc.label || acc.user}]`, err.message);
+        try { client?.close(); } catch (_) { /* déjà fermée */ }
+      }
+      w.client = null;
+      if (w.stop) return;
+      // Nouvel essai : 10 s, 20 s, 40 s… jusqu'à 5 minutes entre deux essais.
+      w.timer = setTimeout(run, Math.min(5 * 60000, 10000 * 2 ** Math.min(w.retry++, 5)));
+    };
+    run();
+  }
+
+  unwatch(id) {
+    const w = this.watchers?.get(id);
+    if (!w) return;
+    w.stop = true;
+    clearTimeout(w.timer);
+    if (w.client) w.client.logout().catch(() => { try { w.client?.close(); } catch (_) { /* ignoré */ } });
+    this.watchers.delete(id);
+  }
+
+  unwatchAll() {
+    for (const id of [...(this.watchers?.keys() || [])]) this.unwatch(id);
+  }
+
+  // Relève rapide après une alerte du serveur (regroupe plusieurs mails arrivés ensemble).
+  kick() {
+    clearTimeout(this.kickTimer);
+    this.kickTimer = setTimeout(() => this.syncAll().catch((e) => console.error(e)), 800);
+  }
+
   async syncAll() {
-    if (this.running) return { skipped: true };
+    // Relève déjà en cours : on en refait une juste après, pour ne pas rater un mail arrivé pendant.
+    if (this.running) { this.again = true; return { skipped: true }; }
     this.running = true;
     this.emit('sync:status', { running: true });
     let added = 0;
@@ -102,6 +168,7 @@ class MailService {
       this.running = false;
       this.emit('sync:status', { running: false, added, errors, at: new Date().toISOString() });
       if (added) this.emit('mails:changed', {});
+      if (this.again) { this.again = false; setTimeout(() => this.syncAll().catch(() => {}), 300); }
     }
     return { added, errors };
   }
@@ -161,6 +228,7 @@ class MailService {
               continue;
             }
             Object.assign(mail, classify(mail, categories));
+            this.attachHtml(mail, parsed);
             fresh.push(mail);
           }
         }
@@ -197,7 +265,7 @@ class MailService {
         if (!parsed) continue;
         const text = (parsed.text || '').slice(0, TEXT_LIMIT);
         const firstTo = parsed.to?.value?.[0] || {};
-        fresh.push({
+        const item = {
           id: `${acc.id}:sent:${uidValidity}:${msg.uid}`,
           accountId: acc.id, uid: msg.uid, uidValidity, folder: path,
           messageId: parsed.messageId || '',
@@ -211,7 +279,9 @@ class MailService {
           rich: richOf(parsed),
           snippet: text.replace(/\s+/g, ' ').trim().slice(0, 220),
           attachments: (parsed.attachments || []).map((a) => a.filename).filter(Boolean),
-        });
+        };
+        this.attachHtml(item, parsed);
+        fresh.push(item);
       }
     } finally {
       lock.release();
@@ -250,6 +320,105 @@ class MailService {
     return changed;
   }
 
+  // Enregistre la version HTML d'origine (si le mail en a une) et la relie au mail.
+  attachHtml(item, parsed) {
+    if (!this.html) return;
+    const key = this.html.saveParsed(parsed);
+    if (key) { this.html.remove(item.htmlKey); item.htmlKey = key; }
+    item.htmlChecked = true;
+  }
+
+  // Version HTML d'un mail ou d'un mail envoyé. Pour les mails relevés avant cette fonction,
+  // elle est récupérée une seule fois sur le serveur, puis gardée.
+  // Mail rangé dans un dossier client : version HTML du mail d'origine (reçu ou envoyé),
+  // gardée ensuite avec le dossier même si le mail d'origine est effacé de l'application.
+  async entryHtml(entryId) {
+    if (!this.html) return null;
+    const entry = (this.store.data.clients || []).flatMap((c) => c.entries || []).find((x) => x.id === entryId);
+    if (!entry) return null;
+    if (entry.htmlKey) {
+      const h = this.html.load(entry.htmlKey);
+      if (h) return h;
+    }
+    const same = (x) => x.id === entry.mailId || (entry.ref && x.messageId === entry.ref);
+    const m = this.store.data.mails.find(same);
+    const s = m ? null : (this.store.data.sent || []).find(same);
+    if (!m && !s) return null;
+    const h = await this.htmlOf(m ? 'mail' : 'sent', (m || s).id);
+    const key = (m || s).htmlKey;
+    if (h && key && entry.htmlKey !== key) { entry.htmlKey = key; this.store.save(); }
+    return h;
+  }
+
+  htmlOf(kind, id) {
+    this.htmlJobs = this.htmlJobs || new Map();
+    const k = `${kind}:${id}`;
+    if (!this.htmlJobs.has(k)) this.htmlJobs.set(k, this._htmlOf(kind, id).finally(() => this.htmlJobs.delete(k)));
+    return this.htmlJobs.get(k);
+  }
+
+  async _htmlOf(kind, id) {
+    if (!this.html) return null;
+    const list = kind === 'sent' ? (this.store.data.sent || []) : this.store.data.mails;
+    const item = list.find((x) => x.id === id);
+    if (!item) return null;
+    if (item.htmlKey) {
+      const h = this.html.load(item.htmlKey);
+      if (h) return h;
+    }
+    if (item.htmlChecked && !item.htmlKey) return null;
+    // Mail déjà cherché sans succès sur le serveur : on ne réessaie pas avant 6 heures.
+    if (item.htmlMissingAt && Date.now() - new Date(item.htmlMissingAt).getTime() < 6 * 3600000) return null;
+    const acc = this.accountById(item.accountId);
+    if (!acc) return null;
+    // Emplacement connu sur le serveur : boîte de réception, dossier d'archive / spam, ou dossier « Envoyés ».
+    const folder = kind === 'sent' ? item.folder : item.box ? item.serverFolder : 'INBOX';
+    const uid = kind === 'sent' ? item.uid : item.box ? item.serverUid : item.uid;
+    const validity = kind === 'sent' ? item.uidValidity : item.box ? item.serverUidValidity : item.uidValidity;
+    const client = await this.client(acc);
+    try {
+      // Lit le mail dans un dossier : par son numéro si possible, sinon par son Message-ID.
+      const fetchIn = async (path, knownUid, knownValidity) => {
+        if (!path) return null;
+        let lock;
+        try { lock = await client.getMailboxLock(path); } catch (_) { return null; }
+        try {
+          let u = knownUid && (!knownValidity || String(client.mailbox.uidValidity) === String(knownValidity)) ? knownUid : null;
+          let msg = u ? await client.fetchOne(String(u), { source: true }, { uid: true }) : null;
+          if (!msg?.source && item.messageId) {
+            const uids = await client.search({ header: { 'message-id': item.messageId } }, { uid: true });
+            u = uids && uids.length ? uids[uids.length - 1] : null;
+            msg = u ? await client.fetchOne(String(u), { source: true }, { uid: true }) : null;
+          }
+          return msg?.source || null;
+        } finally {
+          lock.release();
+        }
+      };
+      // Le mail a pu être déplacé directement dans la messagerie (archivé, supprimé, spam) : on le cherche aussi là.
+      let source = await fetchIn(folder, uid, validity);
+      if (!source && item.messageId) {
+        const tried = new Set([folder]);
+        for (const special of ['\\All', '\\Archive', '\\Trash', '\\Junk', '\\Sent']) {
+          const path = await findSpecial(client, special).catch(() => null);
+          if (!path || tried.has(path)) continue;
+          tried.add(path);
+          source = await fetchIn(path, null, null);
+          if (source) break;
+        }
+      }
+      if (!source) { item.htmlMissingAt = new Date().toISOString(); return null; }
+      const parsed = await simpleParser(source).catch(() => null);
+      if (!parsed) return null;
+      delete item.htmlMissingAt;
+      this.attachHtml(item, parsed);
+      this.store.save();
+    } finally {
+      await client.logout().catch(() => {});
+    }
+    return item.htmlKey ? this.html.load(item.htmlKey) : null;
+  }
+
   // Supprime de l'application (pas du serveur) les mails traités trop anciens
   // et ceux des comptes supprimés.
   prune() {
@@ -262,12 +431,22 @@ class MailService {
     this.store.data.sent = (this.store.data.sent || []).filter(
       (s) => accounts.has(s.accountId) && new Date(s.date).getTime() >= limit,
     );
+    // Versions HTML des mails oubliés : supprimées aussi.
+    // (celles des mails rangés dans un dossier client sont gardées tant que le dossier les contient)
+    const entries = (this.store.data.clients || []).flatMap((c) => c.entries || []);
+    if (this.html) this.html.prune([...this.store.data.mails, ...this.store.data.sent, ...entries].map((x) => x.htmlKey));
   }
 }
 
 // Mise en forme simple (gras, italique, liens) tirée de la version HTML du mail, s'il y en a une.
 function richOf(parsed) {
   try { return parsed.html ? htmlToRich(parsed.html) : ''; } catch (_) { return ''; }
+}
+
+// Réglages de connexion d'un compte : s'ils changent, la réception instantanée se reconnecte.
+function watchSig(acc) {
+  if (!acc) return '';
+  return JSON.stringify([acc.host, acc.port, acc.secure, acc.user, acc.authType, acc.passwordEnc || '', acc.enabled !== false]);
 }
 
 function humanError(err) {

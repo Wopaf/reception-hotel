@@ -192,6 +192,9 @@
       case 'tasks:changed':
         App.refreshIf('tasks', 'dashboard');
         break;
+      case 'ctx:menu':
+        App.showContextMenu(payload);
+        break;
       case 'ui:zoom':
         // Met à jour le réglage affiché (aussi quand on utilise Ctrl + / Ctrl −).
         if (App.settings) App.settings.uiZoom = payload;

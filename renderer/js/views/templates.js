@@ -14,10 +14,42 @@
 
   // Ouvre l'assistant : choix du modèle, saisie des variables, puis copie ou envoi vers la messagerie.
   // Texte d'un modèle avec les variables connues remplies ; les autres ({arrivee}…) restent à compléter.
+  // Variables dans la version mise en forme : valeurs protégées, retours à la ligne en <br>.
+  const fillHtml = (str, vals) => String(str || '').replace(/\{([\wÀ-ſ]+)\}/g, (all, k) => (vals[k] ? esc(vals[k]).replace(/\r?\n/g, '<br>') : all));
   App.templateText = (tpl, vals = {}) => {
     const all = { ...Object.fromEntries(Object.entries(AUTO).map(([k, f]) => [k, f()])), ...vals };
-    return { subject: fill(tpl.subject, all), body: fill(tpl.body, all) };
+    return { subject: fill(tpl.subject, all), body: fill(tpl.body, all), html: tpl.html ? fillHtml(tpl.html, all) : '' };
   };
+
+  // Fenêtre de création / modification d'un modèle : même éditeur que pour écrire un mail
+  // (gras, italique, souligné, barré, listes, retraits, liens). Le texte simple est gardé à côté
+  // pour la recherche, la copie et l'ouverture dans la messagerie.
+  async function editTemplate(t = {}) {
+    let editor;
+    const saved = await App.modal({
+      title: t.id ? 'Modifier le modèle' : 'Nouveau modèle', wide: true, cls: 'tpl-modal',
+      html: `
+        <div class="form">
+          <label class="field"><span>Nom du modèle</span><input type="text" data-t="name" value="${esc(t.name || '')}" required></label>
+          <label class="field"><span>Rubrique</span><input type="text" data-t="group" value="${esc(t.group || '')}" placeholder="Ex. : Réservations"></label>
+          <label class="field full"><span>Objet du mail</span><input type="text" data-t="subject" value="${esc(t.subject || '')}"></label>
+          <div class="field full"><span>Texte</span>
+            <div class="tpl-rte">${App.editorToolbarHtml()}<div data-t="body"></div></div>
+            <p class="hint">Variables possibles : {nom}, {arrivee}, {depart}, {chambre}… n'importe quel mot entre accolades. Remplies automatiquement : {signature}, {date_du_jour}, {hotel}, {moi}.</p>
+          </div>
+        </div>`,
+      onOpen(body) {
+        editor = App.mountEditor(body.querySelector('[data-t="body"]'), t.body || '', body.querySelector('[data-rte-bar]'), { vars: false, html: t.html || '' });
+      },
+      async onSubmit(body) {
+        const val = (k) => body.querySelector(`[data-t="${k}"]`).value.trim();
+        const text = editor.get().trim();
+        if (!text) { App.toast('Le texte du modèle est vide', 'error'); return false; }
+        return App.db.upsert('templates', { ...t, name: val('name'), group: val('group'), subject: val('subject'), body: text, html: editor.html() });
+      },
+    });
+    if (saved) App.refresh();
+  }
   App.signature = () => AUTO.signature();
 
   App.useTemplate = async (prefill = {}, templateId) => {
@@ -79,13 +111,6 @@
     });
   };
 
-  const FIELDS = [
-    { name: 'name', label: 'Nom du modèle', required: true },
-    { name: 'group', label: 'Rubrique', placeholder: 'Ex. : Réservations' },
-    { name: 'subject', label: 'Objet du mail', full: true },
-    { name: 'body', label: 'Texte', type: 'textarea', rows: 12, required: true,
-      hint: 'Variables possibles : {nom}, {arrivee}, {depart}, {chambre}… n\'importe quel mot entre accolades. Remplies automatiquement : {signature}, {date_du_jour}, {hotel}, {moi}.' },
-  ];
 
   App.register('templates', {
     title: 'Modèles de réponses', icon: 'file-text', parent: 'settings',
@@ -106,29 +131,52 @@
             <div class="card" data-id="${t.id}" style="display:flex;flex-direction:column">
               <div class="card-head"><h3>${esc(t.name)}</h3>
                 <div class="nowrap"><button class="icon-btn" data-edit title="Modifier">${App.icon('pencil')}</button><button class="icon-btn" data-del title="Supprimer">${App.icon('trash-2')}</button></div></div>
-              <div class="small muted pre" style="flex:1;max-height:110px;overflow:hidden">${esc(t.body)}</div>
+              <div class="small muted tpl-preview ${t.html ? '' : 'pre'}">${t.html ? App.safeRichHtml(t.html) : esc(t.body)}</div>
               <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-use>Utiliser</button><button class="btn btn-sm" data-copy>Copier tel quel</button></div>
             </div>`).join('')}</div>`).join('') || '<div class="empty card">Aucun modèle.</div>'}`;
 
       el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
       el.querySelector('[data-back]').addEventListener('click', () => App.openSettings('replies'));
-      el.querySelector('[data-new]').addEventListener('click', async () => {
-        if (await App.formModal({ title: 'Nouveau modèle', fields: FIELDS, wide: true, onSave: (v) => App.db.upsert('templates', v) })) App.refresh();
-      });
+      el.querySelector('[data-new]').addEventListener('click', () => editTemplate());
       el.addEventListener('click', async (e) => {
         const card = e.target.closest('[data-id]');
         if (!card) return;
         const t = all.find((x) => x.id === card.dataset.id);
         if (e.target.closest('[data-use]')) App.useTemplate({}, t.id);
         else if (e.target.closest('[data-copy]')) App.copy(t.body);
-        else if (e.target.closest('[data-edit]')) {
-          if (await App.formModal({ title: 'Modifier le modèle', fields: FIELDS, values: t, wide: true, onSave: (v) => App.db.upsert('templates', v) })) App.refresh();
-        } else if (e.target.closest('[data-del]')) {
+        else if (e.target.closest('[data-edit]')) editTemplate(t);
+        else if (e.target.closest('[data-del]')) {
           if (await App.confirm(`Supprimer le modèle « ${t.name} » ?`)) { await App.db.remove('templates', t.id); App.refresh(); }
         }
       });
     },
   });
+
+  // Test automatique : un modèle écrit avec du gras garde sa mise en forme, à l'enregistrement et dans un mail.
+  App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['modèle mis en forme', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.go('templates');
+    App.$('#view [data-new]').click();
+    await wait(200);
+    const m = App.$('.tpl-modal');
+    if (!m || !m.querySelector('[data-rte-bar] [data-cmd="bold"]')) throw new Error('l’éditeur des modèles n’a pas la barre de mise en forme');
+    m.querySelector('[data-t="name"]').value = 'Test gras';
+    const ed = m.querySelector('.msg-editor');
+    ed.innerHTML = '<div>Bonjour {nom}, <b>parking gratuit</b> le {date}</div>';
+    if (ed.querySelector('.var-date')) throw new Error('la variable {date} devient un bouton dans le modèle');
+    console.log('SHOT template-editor');
+    await wait(500);
+    m.querySelector('[type=submit]').click();
+    await wait(300);
+    const t = (await App.db.list('templates')).find((x) => x.name === 'Test gras');
+    if (!t || !/<b>parking gratuit<\/b>/.test(t.html || '')) throw new Error('le gras n’est pas enregistré');
+    if (!/parking gratuit/.test(t.body)) throw new Error('la version texte du modèle manque');
+    const filled = App.templateText(t, { nom: 'Marie <test>' });
+    if (!/Bonjour Marie &lt;test&gt;/.test(filled.html)) throw new Error('les variables ne sont pas remplies (ou pas protégées) dans la version mise en forme');
+    if (!App.$('#view .tpl-preview b')) throw new Error('l’aperçu du modèle perd le gras');
+    await App.db.remove('templates', t.id);
+  }]);
 
   // ---------- Infos clients (FAQ) ----------
   const faqState = { q: '' };

@@ -197,6 +197,79 @@
     return menu;
   };
 
+  // ---------- Menu du clic droit ----------
+  // Le contenu est choisi par l'application principale (texte sélectionné, champ, image, lien…) ;
+  // le menu est affiché ici au style de l'application, à l'endroit du clic.
+  App.lastContextPoint = null;
+  document.addEventListener('contextmenu', (e) => { App.lastContextPoint = { x: e.clientX, y: e.clientY, t: Date.now() }; }, true);
+  App.showContextMenu = ({ items, x, y, linkURL, linkText }) => {
+    App.$$('.pop-menu').forEach((m) => m.remove());
+    const zoom = App.settings?.uiZoom || 1;
+    const last = App.lastContextPoint;
+    const pt = last && Date.now() - last.t < 1500 ? last : { x: x / zoom, y: y / zoom };
+    const menu = document.createElement('div');
+    menu.className = 'menu pop-menu ctx-menu';
+    menu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>'
+      : `<button type="button" data-i="${i}" ${it.enabled ? '' : 'disabled'}>${App.icon(it.icon)} ${App.esc(it.label)}</button>`)).join('');
+    document.body.appendChild(menu);
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    menu.style.left = `${Math.max(8, Math.min(pt.x, window.innerWidth - w - 8))}px`;
+    menu.style.top = `${Math.max(8, pt.y + h > window.innerHeight - 8 ? pt.y - h : pt.y)}px`;
+    const close = () => {
+      menu.remove();
+      document.removeEventListener('mousedown', onDown, true);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', close);
+      window.removeEventListener('resize', close);
+      document.removeEventListener('scroll', close, true);
+    };
+    const onDown = (e) => { if (!menu.contains(e.target)) close(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('mousedown', onDown, true);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', close);
+    window.addEventListener('resize', close);
+    document.addEventListener('scroll', close, true);
+    // Le champ ou le texte sélectionné garde le focus : « Coller » colle au bon endroit.
+    menu.addEventListener('mousedown', (e) => e.preventDefault());
+    menu.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-i]');
+      if (!b || b.disabled) return;
+      const it = items[Number(b.dataset.i)];
+      close();
+      if (it.id === 'openLink') App.openLink(linkURL, linkText);
+      else App.call('ctx:do', it.id).catch((err) => App.toast(err.message, 'error'));
+    });
+  };
+
+  // Test automatique : clic droit sur un champ avec du texte sélectionné → Copier / Coller…, puis copie.
+  App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['clic droit', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.go('templates');
+    const input = App.$('#view [data-q]');
+    input.value = 'texte à copier';
+    input.focus();
+    input.select();
+    const r = input.getBoundingClientRect();
+    await App.call('test:rightclick', r.left + 20, r.top + r.height / 2);
+    let menu;
+    for (let i = 0; i < 40 && !(menu = App.$('.ctx-menu')); i++) await wait(50);
+    if (!menu) throw new Error('le menu du clic droit ne s’ouvre pas');
+    const labels = [...menu.querySelectorAll('button')].map((b) => b.textContent.trim());
+    for (const want of ['Couper', 'Copier', 'Coller', 'Tout sélectionner']) if (!labels.includes(want)) throw new Error(`« ${want} » manque dans le menu (${labels.join(', ')})`);
+    await wait(400);
+    console.log('SHOT context-menu');
+    await wait(500);
+    [...menu.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Copier').click();
+    await wait(200);
+    if (App.$('.ctx-menu')) throw new Error('le menu ne se ferme pas après le choix');
+    const clip = await App.call('test:clipboard');
+    if (clip !== 'texte à copier') throw new Error(`la copie ne fonctionne pas (presse-papiers : « ${clip} »)`);
+    input.value = '';
+  }]);
+
   // ---------- Couleur de chaque membre de l'équipe ----------
   App.STAFF_COLORS = ['#d64545', '#e08a1e', '#d4b106', '#2f8f5b', '#14a3a3', '#1f7ae0', '#7a5cff', '#a83279', '#e05d9b', '#8a6a4f', '#6b7a8f', '#f2e8d5'];
   App.staffColor = (name) => App.settings?.staffColors?.[name] || '';
@@ -389,7 +462,7 @@
     App.current = id;
     // Un écran hors menu (ex. Catégories) garde son écran « parent » (ex. Mails) en surbrillance.
     App.$$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === (v.parent || id)));
-    document.title = `${v.title} — Réception Hôtel`;
+    document.title = 'Réception Hôtel'; // titre de la fenêtre fixe, quelle que soit la page
     await App.renderInto(id, true);
   };
   // Chaque rendu se fait dans un conteneur neuf : les anciens écouteurs d'événements disparaissent avec lui.

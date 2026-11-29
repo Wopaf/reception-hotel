@@ -1,5 +1,5 @@
 Polices incluses dans l'application :
-- Advent Pro (titres) : https://fonts.google.com/specimen/Advent+Pro
-- Manrope (texte)     : https://fonts.google.com/specimen/Manrope
+- Inter (titres)          : https://fonts.google.com/specimen/Inter
+- Manrope (texte)         : https://fonts.google.com/specimen/Manrope
 Les deux sont distribuées sous licence SIL Open Font License 1.1 (https://openfontlicense.org),
 qui autorise leur utilisation et leur intégration gratuite dans un logiciel.

@@ -15,10 +15,10 @@
   const fmt = (d) => d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 
   // Texte simple (modèles, signature) → une ligne = un bloc, variables de date en boutons.
-  const lineHtml = (line) => esc(line).replace(/\{([^}\s]+)\}/g, (all, name) => (isDateVar(name)
+  const lineHtml = (line, withVars = true) => esc(line).replace(/\{([^}\s]+)\}/g, (all, name) => (withVars && isDateVar(name)
     ? `<button type="button" class="var-date" contenteditable="false" data-var="${esc(name)}" title="Cliquer pour choisir la date">${App.icon('calendar')}${esc(dateLabel(name))}</button>`
     : all));
-  const toHtml = (text) => String(text).split('\n').map((l) => `<div>${lineHtml(l) || '<br>'}</div>`).join('');
+  const toHtml = (text, withVars = true) => String(text).split('\n').map((l) => `<div>${lineHtml(l, withVars) || '<br>'}</div>`).join('');
 
   const BLOCK = new Set(['DIV', 'P', 'LI', 'UL', 'OL', 'BLOCKQUOTE', 'H1', 'H2', 'H3']);
   const INLINE_TAG = { B: 'b', STRONG: 'b', I: 'i', EM: 'i', U: 'u', S: 's', STRIKE: 's', DEL: 's' };
@@ -82,6 +82,27 @@
     return walk(root);
   }
 
+  // Texte mis en forme enregistré (modèles de réponse) → contenu de l'éditeur.
+  // Repasse par toMailHtml : seules les balises sûres sont gardées (gras, italique, listes, liens…).
+  function fromHtml(html, withVars = true) {
+    const doc = new DOMParser().parseFromString(`<body>${String(html || '')}</body>`, 'text/html');
+    const box = document.createElement('div');
+    box.innerHTML = toMailHtml(doc.body);
+    if (withVars) {
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) if (/\{[^}\s]+\}/.test(n.nodeValue)) nodes.push(n);
+      for (const n of nodes) {
+        const tmp = document.createElement('span');
+        tmp.innerHTML = lineHtml(n.nodeValue);
+        n.replaceWith(...tmp.childNodes);
+      }
+    }
+    return box.innerHTML || '<div><br></div>';
+  }
+  // Aperçu sûr d'un texte mis en forme (cartes des modèles).
+  App.safeRichHtml = (html) => fromHtml(html, false);
+
   function pickDate(btn) {
     App.openDatePicker({
       anchor: btn,
@@ -118,11 +139,13 @@
     </div>`;
 
   // el : zone du message ; bar : barre d'outils (facultative).
-  App.mountEditor = (el, text = '', bar = null) => {
+  // opts.vars = false : les variables {date}… restent du texte (édition des modèles) ; opts.html : contenu mis en forme.
+  App.mountEditor = (el, text = '', bar = null, opts = {}) => {
+    const withVars = opts.vars !== false;
     el.classList.add('msg-editor');
     el.setAttribute('contenteditable', 'true');
     el.setAttribute('spellcheck', 'true');
-    el.innerHTML = toHtml(text);
+    el.innerHTML = opts.html ? fromHtml(opts.html, withVars) : toHtml(text, withVars);
     try { document.execCommand('defaultParagraphSeparator', false, 'div'); } catch (_) { /* ignoré */ }
     el.addEventListener('click', (e) => {
       const btn = e.target.closest('.var-date');
@@ -135,6 +158,7 @@
       document.execCommand('insertHTML', false, esc(t).replace(/\r?\n/g, '<br>'));
     });
 
+    let flashTimer = null; // clignotement des variables non remplacées
     let saved = null; // sélection mémorisée pendant la saisie d'un lien
     const linkBox = bar?.querySelector('[data-rte-link]');
     const openLink = () => {
@@ -193,7 +217,8 @@
     return {
       get: () => toText(el),
       html: () => toMailHtml(el),
-      set: (t) => { el.innerHTML = toHtml(t); },
+      set: (t) => { el.innerHTML = toHtml(t, withVars); },
+      setHtml: (h) => { el.innerHTML = fromHtml(h, withVars); },
       // Place le curseur sur la première ligne vide (juste après « Bonjour X, »).
       focusAfter() {
         el.focus();
@@ -207,6 +232,45 @@
         sel.addRange(range);
       },
       highlightMissing(on) { el.classList.toggle('has-missing', !!on); },
+      // Fait clignoter deux fois, lentement et en bleu, les variables indiquées (ex. ['{objet}']),
+      // ou toutes les variables restantes si aucune n'est indiquée.
+      flashVars(names) {
+        const want = new Set(names && names.length ? names : App.missingVars(toText(el)));
+        const ranges = [];
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+          for (const m of n.nodeValue.matchAll(/\{[^}\s]+\}/g)) {
+            if (!want.has(m[0])) continue;
+            const r = document.createRange();
+            r.setStart(n, m.index);
+            r.setEnd(n, m.index + m[0].length);
+            ranges.push(r);
+          }
+        }
+        const btns = [...el.querySelectorAll('[data-var]')].filter((b) => want.has(`{${b.dataset.var}}`));
+        if (!ranges.length && !btns.length) return;
+        // Fait défiler le message jusqu'à la première variable concernée.
+        const tops = [...ranges.map((r) => r.getBoundingClientRect().top), ...btns.map((b) => b.getBoundingClientRect().top)];
+        const box = el.getBoundingClientRect();
+        const first = Math.min(...tops);
+        if (first < box.top || first > box.bottom - 30) el.scrollTop += first - box.top - 40;
+
+        clearTimeout(flashTimer);
+        const hl = typeof Highlight === 'function' && CSS.highlights ? new Highlight(...ranges) : null;
+        const show = (on) => {
+          if (hl) { if (on) CSS.highlights.set('var-flash', hl); else CSS.highlights.delete('var-flash'); }
+          btns.forEach((b) => b.classList.toggle('var-flash', on));
+        };
+        // Allumé 700 ms, éteint 450 ms, allumé 700 ms, puis éteint.
+        const steps = [[0, true], [700, false], [1150, true], [1850, false]];
+        let i = 0;
+        const next = () => {
+          show(steps[i][1]);
+          i += 1;
+          if (i < steps.length) flashTimer = setTimeout(next, steps[i][0] - steps[i - 1][0]);
+        };
+        next();
+      },
     };
   };
 
