@@ -50,7 +50,9 @@ if (exists) run(`gh release edit v${version} -R ${slug} --draft --notes-file rel
 else run(`gh release create v${version} -R ${slug} --draft --title "${version}" --notes-file release-notes.md`, { stdio: 'ignore' });
 
 // 6. Construction de l'installateur et envoi des fichiers dans le brouillon
-run('npx electron-builder --win --publish always', { env: { ...process.env, GH_TOKEN: token } });
+//    Construit dans dist/publication : l'application lancée depuis dist/win-unpacked n'est pas touchée
+//    (elle peut rester ouverte pendant la publication).
+run('npx electron-builder --win --publish always --config.directories.output=dist/publication', { env: { ...process.env, GH_TOKEN: token } });
 
 // 7. Vérification puis publication du brouillon
 const assets = JSON.parse(out(`gh release view v${version} -R ${slug} --json assets`)).assets.map((a) => a.name);
