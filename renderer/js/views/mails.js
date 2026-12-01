@@ -3,6 +3,24 @@
   const { esc } = App;
   const state = { box: 'inbox', cat: 'all', who: '', status: 'all', noteOpen: false, q: '', account: '', selected: null, mails: [], sent: [], selectedSent: null, clientNames: new Map(), multi: new Set(), anchor: null };
 
+  // Une boîte mail est « connectée » sur ce PC quand son mot de passe (ou sa connexion Microsoft) y est enregistré.
+  App.mailConnected = () => (App.settings.accounts || []).some((a) => a.enabled !== false && (a.hasPassword || a.msConnected || a.demo));
+  // Pages Mails et Dossiers sans boîte mail : un message et un bouton vers les réglages, au centre de la page.
+  App.mailGate = (el, what) => {
+    if (App.mailConnected()) return false;
+    el.classList.remove('mail-page');
+    const some = (App.settings.accounts || []).length;
+    el.innerHTML = `
+      <div class="mail-gate">
+        <div class="mail-gate-ic">${App.icon('mail')}</div>
+        <h2>${some ? 'Boîte mail à connecter sur ce PC' : 'Aucune boîte mail connectée'}</h2>
+        <p>${some ? `Saisissez le mot de passe de la boîte mail dans les paramètres pour afficher ${what}.` : `Connectez la boîte mail de l’hôtel pour afficher ${what}.`}</p>
+        <button type="button" class="btn btn-primary" data-gate-settings>${App.icon('settings')} Paramètres des mails</button>
+      </div>`;
+    el.querySelector('[data-gate-settings]').addEventListener('click', () => App.openSettings('mails'));
+    return true;
+  };
+
   App.loadMails = async () => {
     state.mails = await App.call('mail:list');
     state.mails.sort((a, b) => (a.date < b.date ? 1 : -1));
@@ -459,7 +477,11 @@
             </select></label>
             <button type="button" class="cz-attach" data-attach title="Joindre des fichiers (ou glissez-les dans la fenêtre)">${App.icon('paperclip')} Joindre</button>
           </div>
-          <div class="cz-body"><div data-c="text"></div></div>
+          <div class="cz-body">
+            ${header ? `<img class="cz-head-img" data-c="headimg" src="${header}" alt="En-tête de l’hôtel">` : ''}
+            <div data-c="text"></div>
+            ${banner ? `<img class="cz-foot-img" data-c="footimg" src="${banner}" alt="Pied de page de l’hôtel">` : ''}
+          </div>
           <div class="cz-files" data-c="files" hidden></div>
           <div class="cz-drop" data-c="drop">${App.icon('paperclip')}<span>Déposez les fichiers pour les joindre au mail</span></div>
           <div class="cz-hint" data-c="hint"></div>
@@ -474,6 +496,10 @@
       onOpen(body) {
         const $ = (k) => body.querySelector(`[data-c="${k}"]`);
         editor = App.mountEditor($('text'), blank, body.querySelector('[data-rte-bar]'), blankHtml ? { html: blankHtml } : {});
+        // En-tête et pied de page visibles dans le mail en cours d'écriture, comme le client les recevra.
+        $('banner')?.addEventListener('change', (e) => {
+          for (const k of ['headimg', 'footimg']) if ($(k)) $(k).hidden = !e.target.checked;
+        });
         body.querySelector('[data-cc-btn]').addEventListener('click', (e) => {
           body.querySelector('[data-cc-row]').hidden = false;
           e.target.hidden = true;
@@ -644,6 +670,30 @@
   }
 
   App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['sans boîte mail', async () => {
+    const saved = App.settings.accounts;
+    try {
+      for (const [list, label] of [[[], 'aucune boîte'], [[{ id: 'x', label: 'X', user: 'x@x.fr', enabled: true }], 'mot de passe absent']]) {
+        App.settings.accounts = list;
+        for (const page of ['mails', 'clients']) {
+          await App.go(page);
+          const gate = App.$('#view .mail-gate');
+          if (!gate) throw new Error(`${page} (${label}) : le message n’apparaît pas`);
+          if (App.$('#view .mail-item, #view .mlist-head')) throw new Error(`${page} (${label}) : la liste reste visible`);
+          const r = gate.getBoundingClientRect(), v = App.$('#view').getBoundingClientRect();
+          if (Math.abs((r.top + r.bottom) / 2 - (v.top + v.bottom) / 2) > 60) throw new Error(`${page} : message pas centré`);
+          console.log(`SHOT gate-${page}`);
+          await new Promise((res) => setTimeout(res, 300));
+        }
+      }
+      App.$('#view [data-gate-settings]').click();
+      await new Promise((res) => setTimeout(res, 300));
+      if (App.current !== 'settings') throw new Error('le bouton n’ouvre pas les paramètres');
+    } finally {
+      App.settings.accounts = saved;
+    }
+  }]);
+
   App.extraSelftests.push(['filtre « pris en charge par »', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await App.go('mails');
@@ -708,6 +758,7 @@
     title: 'Mails', icon: 'mail', fit: true,
     needsNet: 'Les nouveaux mails ne peuvent pas être relevés ni envoyés. Les mails déjà reçus restent consultables.',
     async render(el) {
+      if (App.mailGate(el, 'les mails')) return;
       await App.loadMails();
       if (state.selected && !state.mails.some((m) => m.id === state.selected)) state.selected = null;
       state.sent = (await App.call('sent:list')).sort((a, b) => (a.date < b.date ? 1 : -1));
@@ -856,6 +907,11 @@
       App.$('.compose [data-cmd="undo"]').click();
       App.$('.compose [data-cmd="undo"]').click();
       if (!App.$('.compose [data-c="banner"]')?.checked) throw new Error('la bannière n’apparaît pas dans la réponse');
+      const foot = App.$('.compose [data-c="footimg"]');
+      if (!foot || foot.hidden) throw new Error('le pied de page n’est pas visible dans le mail en cours d’écriture');
+      App.$('.compose [data-c="banner"]').click();
+      if (!foot.hidden) throw new Error('le pied de page reste visible une fois décoché');
+      App.$('.compose [data-c="banner"]').click();
       const dateBtns = ed.querySelectorAll('.var-date');
       if (dateBtns.length < 2) throw new Error('les dates du modèle ne sont pas des boutons calendrier');
       console.log('SHOT compose');

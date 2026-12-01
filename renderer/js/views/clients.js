@@ -270,6 +270,7 @@
     title: 'Dossiers', icon: 'folder-open', fit: true,
     needsNet: 'Impossible d’écrire un mail au client pour le moment. Les dossiers et les mails déjà reçus restent consultables.',
     async render(el) {
+      if (App.mailGate(el, 'les dossiers clients')) return;
       await App.loadMails();
       sentList = await App.call('sent:list').catch(() => []);
       // Dossiers rangés par dernière activité : le dernier mail reçu ou envoyé en haut.

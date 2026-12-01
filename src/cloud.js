@@ -13,6 +13,9 @@ const ROOT = 'rh'; // dossier de l'application dans la base
 const SYNCED = ['handover', 'reminders', 'lostFound', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'templates', 'contacts', 'categories', 'clients'];
 // Champs propres à chaque PC (jamais envoyés) : un rappel sonne sur chaque poste.
 const LOCAL_FIELDS = { reminders: ['firedKey', 'lastFiredAt'] };
+// Collections dont l'ordre compte (les catégories : la première qui correspond l'emporte) : la position est partagée aussi.
+const ORDERED = ['categories'];
+const byPos = (a, b) => (a.pos ?? Infinity) - (b.pos ?? Infinity);
 // Réglages partagés (les autres — utilisateur en cours, zoom, son, menu compact, position des outils, raccourcis du menu —
 // restent propres au PC : les raccourcis pointent vers des applications et dossiers de cet ordinateur).
 const SHARED_SETTINGS = ['hotelName', 'cashFloat', 'staff', 'staffColors', 'staffThemes', 'signature', 'spamSenders',
@@ -23,6 +26,16 @@ const ACCOUNT_LOCAL = ['passwordEnc', 'refreshTokenEnc', 'lastSync', 'lastError'
 const MAIL_FIELDS = ['status', 'assignee', 'note', 'categoryId', 'manual', 'matched', 'replied', 'box', 'movedAt', 'serverFolder', 'serverUid', 'serverUidValidity'];
 const MAX_FILE = 700 * 1024; // images des mails : partagées si elles font moins de 700 Ko
 const FILES = { banner: 'footer', header: 'header' }; // nom dans la base → type d'image
+// Éléments de départ identiques sur chaque PC : clé qui repère un doublon.
+const norm = (s) => String(s || '').trim().toLowerCase();
+const DEDUPE = {
+  categories: (x) => norm(x.name),
+  templates: (x) => x.name && `${norm(x.group)}|${norm(x.name)}`,
+  checklists: (x) => norm(x.name),
+  faq: (x) => norm(x.question),
+  contacts: (x) => x.name && `${norm(x.name)}|${norm(x.phone)}`,
+};
+const older = (a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || String(a.id).localeCompare(String(b.id));
 
 const enc = (id) => encodeURIComponent(String(id)).replace(/\./g, '%2E');
 const dec = (k) => decodeURIComponent(k);
@@ -137,12 +150,20 @@ class Cloud {
       const local = LOCAL_FIELDS[col] || [];
       list[col] = {
         deletable: true,
-        items: () => (d[col] || []).map((x) => ({ id: x.id, value: local.length ? omit(x, local) : x })),
+        items: () => (d[col] || []).map((x, i) => {
+          const value = local.length ? omit(x, local) : x;
+          return { id: x.id, value: ORDERED.includes(col) ? { ...value, pos: i } : value };
+        }),
         apply: (id, value) => {
           const arr = d[col];
           const i = arr.findIndex((x) => x.id === id);
           if (value === null) { if (i >= 0) arr.splice(i, 1); return; }
           if (i >= 0) arr[i] = { ...value, ...pick(arr[i], local) }; else arr.push(value);
+          if (ORDERED.includes(col)) { // range l'élément reçu à sa place, l'ordre actuel servant de référence pour les autres
+            let j = 0;
+            for (const x of arr) if (x.id === id) { if (typeof x.pos === 'number') x.pos -= 0.5; } else x.pos = j++;
+            arr.sort(byPos); // à égalité, l'élément reçu passe devant celui qui occupait sa place
+          }
         },
       };
     }
@@ -244,6 +265,14 @@ class Cloud {
       }
       await this.syncBannerIn();
       this.flushIn(true);
+      // Doublons déjà présents (PC connectés avant cette correction) : nettoyés, et la suppression part avec l'envoi ci-dessous.
+      if (this.dedupe()) {
+        this.applying = true;
+        this.store.save();
+        this.applying = false;
+        this.onRemote(Object.keys(DEDUPE));
+        this.emit('cloud:changed', { cols: Object.keys(DEDUPE) });
+      }
       // 2) Puis les modifications en direct.
       for (const col of Object.keys(ads)) backend.listen(col, this.state.seen[col] || 0, (key, val) => this.receive(col, key, val));
       for (const name of Object.keys(FILES)) backend.listenFile(name, (v) => this.applyFile(name, v));
@@ -297,11 +326,47 @@ class Cloud {
     this.state.lastSyncAt = new Date().toISOString();
     this.saveState();
     if (!cols.length) return;
+    const merged = this.dedupe(cols);
     this.applying = true;
     this.store.save();
     this.applying = false;
+    if (merged) this.scheduleOut(500); // envoie la suppression des doublons aux autres PC
     this.onRemote(cols);
     if (!silent) this.emit('cloud:changed', { cols });
+  }
+
+  // ---------- Doublons ----------
+  // Chaque PC crée ses propres catégories, modèles, checklists… de départ (avec des identifiants différents) :
+  // à la première connexion, ils s'additionnent. On garde un seul exemplaire de chaque, choisi de la même façon
+  // sur tous les PC (le plus ancien), en reprenant le contenu le plus récemment modifié.
+  dedupe(cols = Object.keys(DEDUPE)) {
+    const d = this.store.data;
+    let removed = 0;
+    for (const col of cols) {
+      const keyOf = DEDUPE[col];
+      if (!keyOf || !Array.isArray(d[col])) continue;
+      const keep = new Map();
+      const remap = {};
+      for (const item of [...d[col]].sort(older)) {
+        const k = keyOf(item);
+        if (!k) continue;
+        const first = keep.get(k);
+        if (!first) { keep.set(k, item); continue; }
+        if ((item.updatedAt || item.createdAt || '') > (first.updatedAt || first.createdAt || '')) {
+          const fresh = { ...item, id: first.id, createdAt: first.createdAt };
+          for (const f of Object.keys(first)) delete first[f];
+          Object.assign(first, fresh);
+        }
+        remap[item.id] = first.id;
+      }
+      const gone = Object.keys(remap);
+      if (!gone.length) continue;
+      d[col] = d[col].filter((x) => !(x.id in remap));
+      removed += gone.length;
+      if (col === 'categories') for (const m of d.mails || []) if (m.categoryId in remap) m.categoryId = remap[m.categoryId];
+      if (col === 'checklists') for (const r of d.checklistRuns || []) if (r.checklistId in remap) r.checklistId = remap[r.checklistId];
+    }
+    return removed;
   }
 
   // ---------- Envoi (seulement ce qui a changé) ----------

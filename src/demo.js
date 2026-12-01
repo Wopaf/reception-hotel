@@ -3,7 +3,7 @@ const { classify } = require('./classifier');
 
 function seedDemo(store) {
   const d = store.data;
-  const acc = { id: 'demo', label: 'Réception (démo)', provider: 'gmail', user: 'reception@exemple.com', host: 'imap.gmail.com', port: 993, authType: 'password', enabled: true };
+  const acc = { id: 'demo', label: 'Réception (démo)', provider: 'gmail', user: 'reception@exemple.com', host: 'imap.gmail.com', port: 993, authType: 'password', enabled: true, demo: true };
   d.settings.accounts = [acc];
   d.settings.staff = ['Camille', 'Sami', 'Léa'];
   d.settings.staffColors = { Camille: '#1f7ae0', Sami: '#2f8f5b', Léa: '#e08a1e' };

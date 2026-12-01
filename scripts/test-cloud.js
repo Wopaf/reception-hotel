@@ -41,6 +41,7 @@ function makePc(name) {
   A.store.data.handover.push({ id: 'h1', text: 'Note de A', updatedAt: '1' });
   A.store.data.checklistRuns.push({ id: 'r1', checked: { 0: { by: 'A' }, 2: { by: 'A' } } });
   A.store.data.reminders.push({ id: 'rem1', title: 'Spa', firedKey: '2026-12-01' });
+  A.store.data.categories.push({ id: 'catA', name: 'Annulation', createdAt: '2026-01-01' });
   A.store.data.mails.push({ id: 'acc1:1:10', status: 'todo', date: '2026-12-01' }, { id: 'acc1:1:11', status: 'doing', assignee: 'Camille', date: '2026-12-01' });
 
   await assert.rejects(A.cloud.connect({ config: { apiKey: 'k', databaseURL: 'https://x' }, email: 'h@h.fr', password: 'faux' }), /incorrect/);
@@ -49,6 +50,7 @@ function makePc(name) {
   await wait(50);
   // PC B : une autre note avant de se connecter ; il doit tout recevoir et envoyer la sienne.
   B.store.data.handover.push({ id: 'h2', text: 'Note de B', updatedAt: '1' });
+  B.store.data.categories.push({ id: 'catB', name: 'Annulation', createdAt: '2026-02-01', updatedAt: '2026-03-01', color: 'rouge' });
   B.store.data.settings.accounts = [{ id: 'acc1', label: 'Ancien nom', user: 'r@h.fr', passwordEnc: 'secretB' }];
   await B.cloud.connect({ config: { apiKey: 'k', databaseURL: 'https://x' }, email: 'h@h.fr', password: 'secret' });
   await wait(100);
@@ -63,6 +65,21 @@ function makePc(name) {
   assert.equal(B.store.data.reminders[0].firedKey, undefined, 'l’état « a sonné » reste propre au PC');
   await wait(100);
   assert.ok(A.store.data.handover.find((x) => x.id === 'h2'), 'note de B reçue par A (en direct)');
+  for (const pc of [A, B]) {
+    assert.deepEqual(pc.store.data.categories.map((c) => c.id), ['catA'], 'catégories de départ en double fusionnées');
+    assert.equal(pc.store.data.categories[0].color, 'rouge', 'le contenu le plus récent est gardé');
+  }
+  // Catégories identiques partout : ajout, modification et ordre (priorité) suivent d'un PC à l'autre.
+  A.store.data.categories.push({ id: 'catC', name: 'Réservation', keywords: ['booking'] });
+  A.store.save();
+  await wait(400);
+  assert.deepEqual(B.store.data.categories.map((c) => c.id), ['catA', 'catC'], 'catégorie ajoutée reçue');
+  B.store.data.categories.reverse();
+  B.store.data.categories[0].keywords = ['booking', 'résa'];
+  B.store.save();
+  await wait(400);
+  assert.deepEqual(A.store.data.categories.map((c) => c.id), ['catC', 'catA'], 'ordre des catégories partagé');
+  assert.deepEqual(A.store.data.categories[0].keywords, ['booking', 'résa'], 'mots-clés modifiés reçus');
   // Suivi des mails : B n'a pas encore relevé le mail → appliqué plus tard.
   assert.ok(B.cloud.state.pending['acc1:1:11'], 'suivi mis en attente');
   B.store.data.mails.push({ id: 'acc1:1:11', status: 'todo', date: '2026-12-01' });

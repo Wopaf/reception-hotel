@@ -411,7 +411,7 @@
   const VIEW_COLS = {
     dashboard: ['handover', 'faq', 'contacts', 'mailstate', 'settings', 'reminders'], mails: ['mailstate', 'categories', 'settings'],
     clients: ['clients'], handover: ['handover'], reminders: ['reminders'], checklists: ['checklists', 'checklistRuns'], cash: ['cashCounts', 'settings'],
-    lostFound: ['lostFound'], maintenance: ['maintenance'], contacts: ['contacts'], templates: ['templates'], settings: ['settings', 'banner'], categories: ['categories'],
+    lostFound: ['lostFound'], maintenance: ['maintenance'], contacts: ['contacts'], templates: ['templates'], settings: ['settings', 'banner', 'categories'], categories: ['categories'],
   };
   let cloudPending = false;
   async function onCloudChanged(cols) {
@@ -420,6 +420,7 @@
       App.renderNav(); App.renderWho(); App.renderToolbar?.();
       if (App.$('#login')) App.showLogin(); // nouveaux membres de l'équipe sur l'écran d'accueil
     }
+    if (cols.includes('categories')) App.categories = await App.db.list('categories');
     for (const fn of App.registerBadges || []) fn();
     App.updateHandoverBadge?.();
     if (!(VIEW_COLS[App.current] || []).some((c) => cols.includes(c))) return;

@@ -3,7 +3,7 @@
 // quand l'utilisateur clique sur « Installer et redémarrer » (ou à la fermeture de l'app).
 const { app } = require('electron');
 
-const CHECK_EVERY_MS = 4 * 3600 * 1000;
+const CHECK_EVERY_MS = 15 * 60 * 1000; // toutes les 15 minutes
 
 function normalizeNotes(notes) {
   if (!notes) return '';
@@ -55,7 +55,8 @@ function createUpdater({ emit, store }) {
   };
 
   setTimeout(check, 15000);
-  setInterval(check, CHECK_EVERY_MS);
+  // Vérification régulière, sauf si une mise à jour est déjà en téléchargement ou prête à installer.
+  setInterval(() => { if (!['checking', 'downloading', 'ready'].includes(state.status)) check(); }, CHECK_EVERY_MS);
 
   return {
     state: () => ({ ...state }),

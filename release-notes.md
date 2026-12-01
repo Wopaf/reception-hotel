@@ -1,23 +1,13 @@
-## Version 0.4.1 : plusieurs PC, rappels et pièces jointes
+## Version 0.4.2 : catégories partagées et mises à jour simplifiées
 
-**Plusieurs PC, les mêmes données**
-- Connexion à Firebase (gratuit) : passation, rappels, objets trouvés, maintenance, checklists, caisse, dossiers clients, équipe et suivi des mails sont partagés entre les PC de la réception
-- Écran de connexion à Firebase avec aide pas à pas, et réglage dans Paramètres → Données
-- Les mails restent relevés par chaque PC ; le mot de passe des boîtes mail se saisit une fois par PC
+**Plusieurs PC**
+- Catégories de mails identiques sur tous les PC : ajout, modification, mots-clés et ordre de priorité suivent partout
+- Fin des catégories (et modèles, checklists, FAQ, contacts de départ) en double après la connexion d'un deuxième PC
 
-**Nouveautés**
-- Écran d'accueil pour choisir qui est à la réception, et bouton « Se déconnecter »
-- Page Rappels : une tâche à une heure précise (une fois ou répétée), avec une grande alerte et un son à l'échéance
-- Pièces jointes : afficher, télécharger et envoyer des fichiers dans les mails et les dossiers
-- Outils en bas du menu : calculatrice, calendrier, notes et « Les indispensables » (raccourcis clavier Windows)
-- Menus de raccourcis, réglage des raccourcis depuis le menu
-- Signature des mails mise en forme, en-tête et pied de page en image
-- Filtre des mails par personne qui les a pris en charge
-- Objets trouvés en liste, avec le client et un bouton pour le contacter
-- Fiche détaillée en cliquant sur une ligne de maintenance
+**Mails**
+- L'en-tête et le pied de page de l'hôtel sont visibles dans le mail pendant qu'on l'écrit
+- Pages Mails et Dossiers : un message et un bouton vers les paramètres tant qu'aucune boîte mail n'est connectée sur le PC
 
-**Améliorations**
-- Nouvelle page Caisse plus simple, Paramètres réorganisés, nouveaux thèmes (Ardoise, Miel, Lagon)
-- Infos clients et répertoire directement sur le tableau de bord
-- Checklists : tâches déplaçables, barre de progression animée
-- Option « Menu compact » et nombreuses petites corrections
+**Mises à jour**
+- Recherche d'une nouvelle version toutes les 15 minutes
+- Installation sans clic : une simple barre de progression, puis l'application redémarre (à partir de la prochaine mise à jour)

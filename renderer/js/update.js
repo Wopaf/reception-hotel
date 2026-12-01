@@ -107,7 +107,7 @@
     const s = App.update;
     const line = {
       dev: 'Mode développement : les mises à jour ne fonctionnent que dans l\'application installée.',
-      idle: 'Vérification automatique au démarrage puis toutes les 4 heures.',
+      idle: 'Vérification automatique au démarrage puis toutes les 15 minutes.',
       checking: 'Recherche d\'une mise à jour…',
       none: `L'application est à jour.${s.lastCheck ? ` Dernière vérification : ${App.fmtDateTime(s.lastCheck)}` : ''}`,
       downloading: `La version ${esc(s.version)} est en cours de téléchargement (${s.percent || 0} %).`,

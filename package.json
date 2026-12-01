@@ -1,7 +1,7 @@
 {
   "name": "reception-hotel",
   "productName": "Réception Hôtel",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Application de réception d'hôtel : suivi des mails, passation, tâches et outils pratiques",
   "main": "main.js",
   "private": true,
