@@ -18,7 +18,10 @@
   const fillHtml = (str, vals) => String(str || '').replace(/\{([\wÀ-ſ]+)\}/g, (all, k) => (vals[k] ? esc(vals[k]).replace(/\r?\n/g, '<br>') : all));
   App.templateText = (tpl, vals = {}) => {
     const all = { ...Object.fromEntries(Object.entries(AUTO).map(([k, f]) => [k, f()])), ...vals };
-    return { subject: fill(tpl.subject, all), body: fill(tpl.body, all), html: tpl.html ? fillHtml(tpl.html, all) : '' };
+    // Dans la version mise en forme, {signature} reprend la signature avec sa mise en forme (gras, italique…).
+    const sigHtml = vals.signature === undefined && App.settings.signatureHtml;
+    const html = tpl.html ? fillHtml(sigHtml ? tpl.html.replace(/\{signature\}/g, '\u0000SIG\u0000') : tpl.html, all).replace(/\u0000SIG\u0000/g, sigHtml || '') : '';
+    return { subject: fill(tpl.subject, all), body: fill(tpl.body, all), html };
   };
 
   // Fenêtre de création / modification d'un modèle : même éditeur que pour écrire un mail
@@ -136,7 +139,7 @@
             </div>`).join('')}</div>`).join('') || '<div class="empty card">Aucun modèle.</div>'}`;
 
       el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
-      el.querySelector('[data-back]').addEventListener('click', () => App.openSettings('replies'));
+      el.querySelector('[data-back]').addEventListener('click', () => App.openSettings('mails'));
       el.querySelector('[data-new]').addEventListener('click', () => editTemplate());
       el.addEventListener('click', async (e) => {
         const card = e.target.closest('[data-id]');
@@ -178,62 +181,13 @@
     await App.db.remove('templates', t.id);
   }]);
 
-  // ---------- Infos clients (FAQ) ----------
-  const faqState = { q: '' };
+  // ---------- Infos clients ----------
+  // Elles se gèrent uniquement depuis le tableau de bord (panneau « Infos clients ») : ajout, modification, suppression.
   const FAQ_FIELDS = [
     { name: 'question', label: 'Question / sujet', required: true, full: true, placeholder: 'Ex. : Où se garer ?' },
     { name: 'answer', label: 'Réponse', type: 'textarea', rows: 6, required: true },
   ];
-  App.register('faq', {
-    title: 'Infos clients', icon: 'lightbulb',
-    async render(el) {
-      // Recherche sur la question / le sujet, tolérante aux fautes de frappe ; les plus proches d'abord.
-      const all = (await App.db.list('faq'))
-        .map((f) => ({ f, score: App.fuzzyScore(faqState.q, f.question) }))
-        .filter((x) => x.score > 0)
-        .sort((a, b) => b.score - a.score || a.f.question.localeCompare(b.f.question))
-        .map((x) => x.f);
-      el.innerHTML = `
-        <div class="toolbar">
-          <input type="search" class="search" style="min-width:380px" placeholder="Une question de client ? Tapez un mot du sujet : parking, wifi, musée…" value="${esc(faqState.q)}" data-q>
-          <span class="spacer"></span>
-          <button class="btn btn-primary" data-new>+ Ajouter une info</button>
-        </div>
-        <div class="grid grid-2">${all.map((f) => `
-          <div class="card" data-id="${f.id}">
-            <div class="card-head"><h3>${esc(f.question)}</h3>
-              <div class="nowrap"><button class="icon-btn" data-copy title="Copier la réponse">${App.icon('copy')}</button><button class="icon-btn" data-edit title="Modifier">${App.icon('pencil')}</button><button class="icon-btn" data-del title="Supprimer">${App.icon('trash-2')}</button></div></div>
-            <div class="pre">${esc(f.answer)}</div>
-          </div>`).join('') || '<div class="empty card" style="grid-column:1/-1">Aucune info trouvée.</div>'}</div>`;
-      const q = el.querySelector('[data-q]');
-      q.addEventListener('input', App.debounce((e) => { faqState.q = e.target.value; App.refresh().then(() => { const n = App.$('#view [data-q]'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); }); }, 300));
-      el.querySelector('[data-new]').addEventListener('click', async () => {
-        if (await App.formModal({ title: 'Nouvelle info', fields: FAQ_FIELDS, onSave: (v) => App.db.upsert('faq', v) })) App.refresh();
-      });
-      el.addEventListener('click', async (e) => {
-        const card = e.target.closest('[data-id]');
-        if (!card) return;
-        const f = all.find((x) => x.id === card.dataset.id);
-        if (e.target.closest('[data-copy]')) App.copy(f.answer);
-        else if (e.target.closest('[data-edit]')) {
-          if (await App.formModal({ title: 'Modifier', fields: FAQ_FIELDS, values: f, onSave: ({ tags, ...v }) => App.db.upsert('faq', { ...v, tags: '' }) })) App.refresh();
-        } else if (e.target.closest('[data-del]')) {
-          if (await App.confirm('Supprimer cette info ?')) { await App.db.remove('faq', f.id); App.refresh(); }
-        }
-      });
-    },
-    async selftest() {
-      // Tolérance aux fautes : « wiffi » trouve « Code wifi ? », « petit dejeuné » trouve le petit-déjeuner.
-      for (const [q, want] of [['wiffi', /wifi/i], ['petit dejeuné', /petit-déjeuner/i], ['code wi', /wifi/i]]) {
-        faqState.q = q;
-        await App.refresh();
-        if (!want.test(App.$('#view .grid').textContent)) throw new Error(`la recherche « ${q} » ne trouve rien`);
-      }
-      faqState.q = 'zzzz';
-      await App.refresh();
-      if (App.$('#view .grid [data-id]')) throw new Error('la recherche trouve des infos qui ne correspondent pas');
-      faqState.q = '';
-      await App.refresh();
-    },
-  });
+  // Fenêtres « Nouvelle info » et « Modifier l'info ». Renvoient l'info enregistrée, ou rien si annulé.
+  App.newFaq = () => App.formModal({ title: 'Nouvelle info client', fields: FAQ_FIELDS, onSave: (v) => App.db.upsert('faq', v) });
+  App.editFaq = (f) => App.formModal({ title: 'Modifier l’info client', fields: FAQ_FIELDS, values: f, onSave: ({ tags, ...v }) => App.db.upsert('faq', { ...v, id: f.id }) });
 })();

@@ -81,19 +81,25 @@
     App.toast(msg, 'ok');
   };
 
+  // Son des notifications : petit carillon de deux notes (réglage « Son des notifications »).
+  let audioCtx = null;
   App.beep = () => {
     if (App.settings && App.settings.sound === false) return;
     try {
-      const ctx = new AudioContext();
-      [0, 0.25, 0.5].forEach((t, i) => {
+      audioCtx = audioCtx || new AudioContext();
+      const ctx = audioCtx;
+      if (ctx.state === 'suspended') ctx.resume();
+      [[0, 784], [0.16, 1175]].forEach(([t, f]) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
-        o.frequency.value = i === 2 ? 1046 : 880;
-        g.gain.setValueAtTime(0.18, ctx.currentTime + t);
-        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.22);
+        o.type = 'sine';
+        o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+        g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.6);
         o.connect(g).connect(ctx.destination);
         o.start(ctx.currentTime + t);
-        o.stop(ctx.currentTime + t + 0.23);
+        o.stop(ctx.currentTime + t + 0.62);
       });
     } catch (_) { /* pas de son disponible */ }
   };
@@ -179,7 +185,8 @@
     menu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>'
       : `<button type="button" data-i="${i}" class="${it.danger ? 'danger' : ''}">${App.icon(it.icon)} ${App.esc(it.label)}</button>`)).join('');
     document.body.appendChild(menu);
-    const r = anchor.getBoundingClientRect();
+    // anchor : un élément (menu sous l'élément) ou un point { x, y } (menu du clic droit, à la souris).
+    const r = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : { left: anchor.x, top: anchor.y - 4, bottom: anchor.y - 4 };
     const top = r.bottom + 4 + menu.offsetHeight > window.innerHeight - 8 ? r.top - menu.offsetHeight - 4 : r.bottom + 4;
     menu.style.top = `${Math.max(8, top)}px`;
     menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8))}px`;
@@ -195,6 +202,18 @@
       items[Number(b.dataset.i)].run();
     });
     return menu;
+  };
+
+  // ---------- Roue de chargement au centre de l'écran ----------
+  // App.busy('Rangement…', async (set) => { … set('2 / 5') … }) : bloque l'écran le temps de l'opération.
+  App.busy = async (label, fn) => {
+    const ov = document.createElement('div');
+    ov.className = 'busy-overlay';
+    ov.innerHTML = `<div class="busy-box" role="status" aria-live="polite"><div class="spinner"></div><div class="busy-label"></div><div class="busy-sub"></div></div>`;
+    ov.querySelector('.busy-label').textContent = label;
+    document.body.appendChild(ov);
+    const set = (sub) => { ov.querySelector('.busy-sub').textContent = sub || ''; };
+    try { return await fn(set); } finally { ov.remove(); }
   };
 
   // ---------- Menu du clic droit ----------
@@ -288,12 +307,16 @@
   // ---------- Thèmes de l'application (un par membre de l'équipe) ----------
   App.THEMES = [
     { id: 'classic', name: 'Classique', desc: 'Noir, blanc et crème (par défaut)', side: '#3a3833', bg: '#f6f5f2', card: '#ebe8e2', primary: '#38362f' },
-    { id: 'pastel', name: 'Pastel', desc: 'Doux : lavande et rose poudré', side: 'linear-gradient(180deg,#635a9c,#82689f)', bg: '#f8f6fc', card: '#eee8f8', primary: '#9d8fd6' },
-    { id: 'dynamic', name: 'Dynamique', desc: 'Indigo et violet, façon web app', side: 'linear-gradient(165deg,#2c2e5e,#4b4185)', bg: '#f4f6fb', card: '#e9ecfb', primary: '#5d55c9' },
+    { id: 'slate', name: 'Ardoise', desc: 'Gris-bleu graphite, sobre et moderne', side: 'linear-gradient(180deg,#2b333d,#36414e)', bg: '#f3f5f7', card: '#e4e8ed', primary: '#46566a' },
+    { id: 'honey', name: 'Miel', desc: 'Brun chaud et doré, chaleureux', side: 'linear-gradient(180deg,#4a3a24,#5e4a2c)', bg: '#faf7f0', card: '#f2e8d2', primary: '#b8862b' },
     { id: 'sage', name: 'Sauge', desc: 'Vert doux et naturel', side: '#3f5a4a', bg: '#f3f5f0', card: '#e5ebdf', primary: '#5a7d63' },
     { id: 'terracotta', name: 'Terracotta', desc: 'Chaleureux : ocre et brique', side: '#8c4a32', bg: '#faf5f0', card: '#f5e6da', primary: '#c2643f' },
+    { id: 'ocean', name: 'Océan', desc: 'Bleu marine et bleu doux, reposant', side: '#1f3b57', bg: '#f2f6f9', card: '#e1ebf2', primary: '#2f6f9a' },
+    { id: 'bordeaux', name: 'Bordeaux', desc: 'Élégant : bordeaux et rose poudré', side: '#5a2433', bg: '#faf6f5', card: '#f2e4e4', primary: '#8c3049' },
+    { id: 'lagoon', name: 'Lagon', desc: 'Bleu-vert cyan et vert d’eau, frais', side: 'linear-gradient(180deg,#1d4f55,#24676a)', bg: '#f1f8f7', card: '#dcefec', primary: '#2a8a8c' },
   ];
-  App.staffTheme = (name) => App.settings?.staffThemes?.[name] || 'classic';
+  // Thème d'une personne (un thème retiré de l'application revient à « Classique »).
+  App.staffTheme = (name) => { const id = App.settings?.staffThemes?.[name]; return App.THEMES.some((t) => t.id === id) ? id : 'classic'; };
   // Le thème suit la personne choisie dans « À la réception ».
   App.applyTheme = (id = App.me() ? App.staffTheme(App.me()) : 'classic') => {
     if (id === 'classic') delete document.documentElement.dataset.theme;
@@ -440,20 +463,145 @@
   // ---------- Navigation ----------
   App.register = (id, def) => { App.views[id] = def; };
 
+  // Bibliothèque complète des pictogrammes (choix du pictogramme d'un raccourci) : chargée une seule fois, à la demande.
+  let allIcons = null;
+  App.loadAllIcons = () => {
+    if (!allIcons) {
+      allIcons = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = 'js/icons-all.js';
+        sc.onload = () => {
+          for (const [name, svg] of window.ICONS_ALL || []) if (!window.ICONS[name]) window.ICONS[name] = svg;
+          resolve(window.ICONS_ALL || []);
+        };
+        sc.onerror = () => { allIcons = null; reject(new Error('Pictogrammes introuvables')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return allIcons;
+  };
+
   App.renderNav = () => {
     const nav = App.$('#nav');
-    nav.innerHTML = App.nav.map((g) => `
+    const shortcuts = App.settings?.shortcuts || [];
+    // Pictogramme d'un raccourci pas encore chargé : on charge la bibliothèque complète, puis on redessine le menu.
+    if (shortcuts.some((x) => !window.ICONS[x.icon])) App.loadAllIcons().then(() => { if (shortcuts.some((x) => window.ICONS[x.icon])) App.renderNav(); }).catch(() => {});
+    const groupHtml = (g) => `
       <div class="nav-group">${App.esc(g.group)}</div>
       ${g.items.map((id) => {
         const v = App.views[id];
         return `<button class="nav-item ${App.current === id ? 'active' : ''}" data-view="${id}"><span class="ico">${App.icon(v.icon)}</span><span class="lbl">${App.esc(v.title)}</span><span class="count" id="count-${id}"></span></button>`;
-      }).join('')}`).join('');
-    App.$$('.nav-item', nav).forEach((b) => b.addEventListener('click', () => {
+      }).join('')}`;
+    // Paramètres reste toujours tout en bas du menu, après les raccourcis.
+    const last = App.nav.filter((g) => g.items.includes('settings'));
+    nav.innerHTML = App.nav.filter((g) => !last.includes(g)).map(groupHtml).join('')
+      + (shortcuts.length ? `<div class="nav-group nav-group-sc">Raccourcis<button type="button" class="nav-sc-set" data-sc-settings title="Gérer les raccourcis" aria-label="Gérer les raccourcis">${App.icon('settings')}</button></div>${shortcuts.filter((x) => !x.parent).map((x) => (x.type === 'menu' ? `
+        <button class="nav-item nav-shortcut nav-sc-menu" data-sc-menu="${App.esc(x.id)}" title="${App.esc(x.name)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('chevron-right')}</span></button>` : `
+        <button class="nav-item nav-shortcut" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.name)} — ${App.esc(x.target)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`)).join('')}` : '')
+      + last.map(groupHtml).join('');
+    App.$$('.nav-item[data-view]', nav).forEach((b) => b.addEventListener('click', () => {
       App.go(b.dataset.view);
       // Chaque clic sur « Mails » relève les nouveaux mails.
       if (b.dataset.view === 'mails' && App.syncNow) App.syncNow();
     }));
+    App.$('[data-sc-settings]', nav)?.addEventListener('click', () => App.openSettings('shortcuts'));
+    App.$$('.nav-item[data-shortcut]', nav).forEach((b) => b.addEventListener('click', () => {
+      App.call('shortcut:open', b.dataset.shortcut).catch((err) => App.toast(err.message, 'error'));
+    }));
+    App.$$('.nav-item[data-sc-menu]', nav).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); App.toggleScMenu(b); }));
   };
+
+  // Sous-menu d'un menu de raccourcis : volet à droite du menu, à la couleur du thème.
+  App.scMenuOpen = false;
+  App.closeScMenu = () => {
+    const f = document.getElementById('sc-flyout');
+    if (!f) return;
+    f.remove();
+    App.$$('.nav-sc-menu.on').forEach((b) => b.classList.remove('on'));
+    App.scMenuOpen = false;
+    App.collapseSidebar?.();
+  };
+  App.toggleScMenu = (btn) => {
+    const id = btn.dataset.scMenu;
+    const was = document.getElementById('sc-flyout')?.dataset.menu;
+    App.closeScMenu();
+    if (was === id) return;
+    const all = App.settings?.shortcuts || [];
+    const menu = all.find((x) => x.id === id);
+    const kids = all.filter((x) => x.parent === id);
+    const f = document.createElement('div');
+    f.id = 'sc-flyout';
+    f.className = 'sc-flyout';
+    f.dataset.menu = id;
+    f.innerHTML = `<div class="sc-fly-title">${App.icon(menu?.icon || 'folder')}<span>${App.esc(menu?.name || '')}</span></div>
+      ${kids.map((x) => `<button type="button" class="sc-fly-item" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.target)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`).join('')
+        || '<div class="sc-fly-empty">Menu vide : glissez-y des raccourcis dans Paramètres → Raccourcis.</div>'}`;
+    document.body.appendChild(f);
+    btn.classList.add('on');
+    App.scMenuOpen = true;
+    const side = App.$('.sidebar').getBoundingClientRect();
+    const r = btn.getBoundingClientRect();
+    f.style.left = `${Math.round(side.right + 6)}px`;
+    f.style.top = `${Math.round(Math.max(8, Math.min(r.top - 6, window.innerHeight - f.offsetHeight - 8)))}px`;
+    f.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-shortcut]');
+      if (!b) return;
+      App.call('shortcut:open', b.dataset.shortcut).catch((err) => App.toast(err.message, 'error'));
+      App.closeScMenu();
+    });
+  };
+  document.addEventListener('click', (e) => { if (App.scMenuOpen && !e.target.closest('#sc-flyout, [data-sc-menu]')) App.closeScMenu(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && App.scMenuOpen) App.closeScMenu(); });
+
+  // ---------- Connexion internet ----------
+  // Bandeau en haut des pages qui en ont besoin (vue avec « needsNet » : le message propre à la page).
+  App.online = true;
+  App.updateNetbar = () => {
+    const bar = App.$('#netbar');
+    if (!bar) return;
+    const msg = App.views[App.current]?.needsNet;
+    const show = !App.online && !!msg;
+    bar.hidden = !show;
+    if (show) bar.innerHTML = `${App.icon('wifi-off')}<div class="grow"><b>Pas de connexion internet</b><span>${App.esc(msg)}</span></div><button type="button" class="btn btn-sm" data-net-retry>Réessayer</button>`;
+  };
+  App.setOnline = (ok) => {
+    const was = App.online;
+    App.online = !!ok;
+    App.updateNetbar();
+    if (was === false && App.online) App.toast('Connexion internet rétablie', 'ok');
+  };
+  document.addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-net-retry]');
+    if (!b) return;
+    b.disabled = true;
+    b.textContent = 'Vérification…';
+    const ok = await App.call('net:check').catch(() => false);
+    App.setOnline(ok);
+    if (!ok) { App.toast('Toujours pas de connexion internet', 'error'); App.updateNetbar(); }
+  });
+  // Windows signale un changement de réseau : on vérifie tout de suite.
+  window.addEventListener('online', () => App.call('net:check').then(App.setOnline).catch(() => {}));
+  window.addEventListener('offline', () => App.call('net:check').then(App.setOnline).catch(() => {}));
+
+  App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['sans connexion internet', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.call('test:net', false);
+    await wait(150);
+    await App.go('mails');
+    const bar = App.$('#netbar');
+    if (bar.hidden || !/Pas de connexion internet/.test(bar.textContent)) throw new Error('pas d’avertissement sur la page Mails sans internet');
+    console.log('SHOT offline-mails');
+    await wait(400);
+    await App.go('clients');
+    if (bar.hidden) throw new Error('pas d’avertissement sur la page Dossiers sans internet');
+    await App.go('dashboard');
+    if (!bar.hidden) throw new Error('l’avertissement s’affiche sur une page qui n’a pas besoin d’internet');
+    await App.go('mails');
+    await App.call('test:net', true);
+    await wait(150);
+    if (!bar.hidden) throw new Error('l’avertissement reste affiché quand la connexion revient');
+  }]);
 
   App.go = async (id) => {
     const v = App.views[id];
@@ -462,7 +610,9 @@
     App.current = id;
     // Un écran hors menu (ex. Catégories) garde son écran « parent » (ex. Mails) en surbrillance.
     App.$$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === (v.parent || id)));
+    App.$('#foot-settings')?.classList.toggle('on', id === 'settings'); // Paramètres : bouton en bas du menu
     document.title = 'Réception Hôtel'; // titre de la fenêtre fixe, quelle que soit la page
+    App.updateNetbar();
     await App.renderInto(id, true);
   };
   // Chaque rendu se fait dans un conteneur neuf : les anciens écouteurs d'événements disparaissent avec lui.

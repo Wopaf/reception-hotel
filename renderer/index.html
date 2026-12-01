@@ -25,15 +25,18 @@
       <nav id="nav"></nav>
       <div class="side-foot">
         <button class="btn update-btn" id="update-btn" hidden title="Une nouvelle version est disponible"><i data-icon="download"></i> <span id="update-label">Mise à jour</span><span class="update-dot"></span></button>
+        <div class="tool-bar" id="tool-bar" aria-label="Outils"></div>
         <div class="foot-row">
           <img class="brand-logo" src="../assets/logo_blanc_trans.png" alt="">
           <div class="clock" id="clock"></div>
+          <button type="button" class="foot-set" id="foot-settings" title="Paramètres de l'application" aria-label="Paramètres de l'application"><i data-icon="settings"></i></button>
         </div>
       </div>
     </aside>
 
     <div class="main">
       <div id="banner"></div>
+      <div id="netbar" class="netbar" role="status" hidden></div>
       <section id="view" class="view"></section>
     </div>
   </div>
@@ -44,6 +47,7 @@
   <script src="js/icons.js"></script>
   <script src="js/core.js"></script>
   <script src="js/tooltip.js"></script>
+  <script src="js/toolbox.js"></script>
   <script src="js/datepicker.js"></script>
   <script src="js/editor.js"></script>
   <script src="js/mailview.js"></script>
@@ -52,15 +56,17 @@
   <script src="js/views/clients.js"></script>
   <script src="js/views/categories.js"></script>
   <script src="js/views/handover.js"></script>
-  <script src="js/views/tasks.js"></script>
   <script src="js/views/templates.js"></script>
   <script src="js/views/registers.js"></script>
+  <script src="js/views/lostfound.js"></script>
   <script src="js/views/checklists.js"></script>
+  <script src="js/views/reminders.js"></script>
   <script src="js/views/cash.js"></script>
-  <script src="js/views/tools.js"></script>
   <script src="js/mailwizard.js"></script>
   <script src="js/views/settings.js"></script>
+  <script src="js/views/shortcuts.js"></script>
   <script src="js/update.js"></script>
+  <script src="js/cloudsetup.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -7,7 +7,7 @@ const { defaultData } = require('./defaults');
 
 const COLLECTIONS = [
   'categories', 'mails', 'handover', 'tasks', 'templates', 'contacts',
-  'lostFound', 'luggage', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'sent', 'clients',
+  'lostFound', 'luggage', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'sent', 'clients', 'reminders',
 ];
 
 class Store {
@@ -17,6 +17,8 @@ class Store {
     this.backupDir = path.join(dir, 'sauvegardes');
     fs.mkdirSync(this.backupDir, { recursive: true });
     this.data = this._load();
+    // Nouvelles collections (ex. rappels) : toujours présentes, même dans un fichier plus ancien ou tout neuf.
+    for (const c of COLLECTIONS) if (!Array.isArray(this.data[c])) this.data[c] = [];
     this._timer = null;
     this._dailyBackup();
   }
@@ -51,6 +53,7 @@ class Store {
   save() {
     clearTimeout(this._timer);
     this._timer = setTimeout(() => this.flush(), 300);
+    if (this.onSave) this.onSave(); // synchronisation entre PC (Firebase)
   }
 
   flush() {

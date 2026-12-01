@@ -1,4 +1,4 @@
-/* Registres génériques : objets trouvés, bagagerie, maintenance, répertoire. */
+/* Registres génériques : maintenance, répertoire (les objets trouvés ont leur propre page : lostfound.js). */
 (function () {
   const { esc } = App;
 
@@ -35,8 +35,43 @@
       if (saved) { App.toast('Enregistré', 'ok'); App.refresh(); }
     };
 
+    // Fiche d'une ligne (si cfg.detail) : comme pour les objets trouvés, un clic sur la ligne l'ouvre.
+    const show = async (x) => {
+      const d = cfg.detail;
+      const row = ([label, value]) => (value ? `<div class="lf-row"><span class="muted">${esc(label)}</span><span>${value}</span></div>` : '');
+      await App.modal({
+        title: d.title, cls: 'lf-modal', cancelLabel: 'Fermer',
+        html: `
+          <div class="lf-detail-head">
+            <span class="lf-ico lg">${App.icon(d.icon)}</span>
+            <div class="grow"><h3>${esc(d.heading(x))}</h3>${d.pills(x)}</div>
+          </div>
+          <div class="lf-rows">${d.rows(x).map(row).join('')}</div>
+          <div class="lf-actions">
+            <button type="button" class="btn" data-d="edit">${App.icon('pencil')} Modifier</button>
+            ${d.actions ? d.actions(x) : ''}
+            <span class="spacer"></span>
+            <button type="button" class="icon-btn lf-del" data-d="del" title="Supprimer">${App.icon('trash-2')}</button>
+          </div>`,
+        onOpen(body, close) {
+          body.addEventListener('click', async (e) => {
+            const b = e.target.closest('[data-d], [data-act]');
+            if (!b) return;
+            if (b.dataset.d === 'edit') { close(); return edit(x); }
+            if (b.dataset.d === 'del') {
+              if (!(await App.confirm('Supprimer cette ligne ?', 'Supprimer'))) return;
+              await App.db.remove(cfg.collection, x.id);
+              App.toast('Supprimé', 'ok');
+            } else if (b.dataset.act && cfg.onAction) await cfg.onAction(b.dataset.act, x);
+            close();
+            App.refresh();
+          });
+        },
+      });
+    };
+
     App.register(cfg.id, {
-      title: cfg.title, icon: cfg.icon,
+      title: cfg.title, icon: cfg.icon, parent: cfg.parent,
       async render(el) {
         const all = await App.db.list(cfg.collection);
         updateBadge(all);
@@ -56,7 +91,7 @@
           ${items.length ? `
           <div class="table-wrap"><table class="table">
             <thead><tr>${cfg.columns.map((c) => `<th>${esc(c.label)}</th>`).join('')}<th></th></tr></thead>
-            <tbody>${items.map((x) => `<tr data-id="${x.id}">
+            <tbody>${items.map((x) => `<tr data-id="${x.id}" ${cfg.detail ? 'class="row-click" title="Cliquer pour voir le détail"' : ''}>
               ${cfg.columns.map((c) => `<td>${c.render ? c.render(x) : esc(x[c.key])}</td>`).join('')}
               <td class="actions">${cfg.rowActions ? cfg.rowActions(x) : ''}
                 <button class="icon-btn" data-edit title="Modifier">${App.icon('pencil')}</button>
@@ -81,7 +116,9 @@
           if (e.target.closest('[data-edit]')) return edit(x);
           if (e.target.closest('[data-del]')) {
             if (await App.confirm('Supprimer cette ligne ?')) { await App.db.remove(cfg.collection, x.id); App.refresh(); }
+            return;
           }
+          if (cfg.detail && !e.target.closest('button, a, input, select')) show(x);
         });
       },
     });
@@ -91,94 +128,6 @@
   }
 
   const nowLocal = () => App.datetimeValue(new Date());
-
-  // ---------- Objets trouvés ----------
-  makeRegister({
-    id: 'lostFound', collection: 'lostFound', title: 'Objets trouvés', icon: 'package-search', newLabel: 'Objet trouvé', newTitle: 'Nouvel objet trouvé',
-    empty: 'Aucun objet enregistré.',
-    tabs: [
-      { id: 'kept', label: 'En stock', filter: (x) => x.status === 'En stock' },
-      { id: 'back', label: 'Rendus / envoyés', filter: (x) => x.status !== 'En stock' },
-      { id: 'all', label: 'Tous', filter: () => true },
-    ],
-    badge: null,
-    search: ['item', 'room', 'guest', 'location', 'notes', 'storage'],
-    defaults: () => ({ date: nowLocal(), foundBy: App.me(), status: 'En stock' }),
-    fields: [
-      { name: 'item', label: 'Objet', required: true, placeholder: 'Ex. : chargeur iPhone blanc' },
-      { name: 'date', label: 'Trouvé le', type: 'datetime' },
-      { name: 'room', label: 'Chambre', placeholder: 'Ex. : 112' },
-      { name: 'location', label: 'Autre lieu', placeholder: 'Ex. : salle petit-déjeuner' },
-      { name: 'guest', label: 'Client probable', placeholder: 'Nom du client' },
-      { name: 'foundBy', label: 'Trouvé par', type: 'staff' },
-      { name: 'storage', label: 'Rangé où ?', placeholder: 'Ex. : boîte n°3, bagagerie' },
-      { name: 'status', label: 'Statut', type: 'select', options: ['En stock', 'Rendu au client', 'Envoyé par courrier', 'Donné / détruit'] },
-      { name: 'returnInfo', label: 'Restitution', full: true, placeholder: 'Ex. : envoyé le 12/03, Colissimo n°…' },
-      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 },
-    ],
-    columns: [
-      { label: 'Trouvé le', render: (x) => `<span class="nowrap">${App.fmtDateTime(x.date)}</span>` },
-      { label: 'Objet', render: (x) => `<b>${esc(x.item)}</b>${x.notes ? `<div class="small muted">${esc(x.notes)}</div>` : ''}` },
-      { label: 'Lieu', render: (x) => esc([x.room && 'ch. ' + x.room, x.location].filter(Boolean).join(' · ')) },
-      { label: 'Client', key: 'guest' },
-      { label: 'Rangé', key: 'storage' },
-      { label: 'Statut', render: (x) => `<span class="pill ${x.status === 'En stock' ? 'st-doing' : 'st-done'}">${esc(x.status)}</span>${x.returnInfo ? `<div class="small muted">${esc(x.returnInfo)}</div>` : ''}` },
-    ],
-    rowActions: (x) => (x.status === 'En stock' ? '<button class="btn btn-sm" data-act="back">Rendu</button> <button class="btn btn-sm" data-act="mail">Prévenir</button>' : ''),
-    async onAction(act, x) {
-      if (act === 'back') await App.db.upsert('lostFound', { id: x.id, status: 'Rendu au client', returnInfo: `Rendu le ${new Date().toLocaleDateString('fr-FR')}${App.me() ? ' par ' + App.me() : ''}` });
-      if (act === 'mail') App.useTemplate({ nom: x.guest || '', objet: x.item });
-    },
-  });
-
-  // ---------- Bagagerie ----------
-  makeRegister({
-    id: 'luggage', collection: 'luggage', title: 'Bagagerie', icon: 'luggage', newLabel: 'Déposer des bagages', newTitle: 'Dépôt de bagages',
-    empty: 'Aucun bagage en consigne.',
-    tabs: [
-      { id: 'in', label: 'En consigne', filter: (x) => !x.out },
-      { id: 'out', label: 'Récupérés', filter: (x) => !!x.out },
-      { id: 'all', label: 'Tous', filter: () => true },
-    ],
-    badge: (x) => !x.out,
-    search: ['ticket', 'guest', 'room', 'notes', 'place'],
-    sort: (a, b) => Number(b.ticket) - Number(a.ticket),
-    async defaults() {
-      const all = await App.db.list('luggage');
-      const max = all.reduce((m, x) => Math.max(m, Number(x.ticket) || 0), 0);
-      return { ticket: max + 1, dateIn: nowLocal(), pieces: 1, by: App.me() };
-    },
-    fields: [
-      { name: 'ticket', label: 'N° de ticket', type: 'number', required: true },
-      { name: 'pieces', label: 'Nombre de bagages', type: 'number' },
-      { name: 'guest', label: 'Client', required: true },
-      { name: 'room', label: 'Chambre' },
-      { name: 'dateIn', label: 'Déposé le', type: 'datetime' },
-      { name: 'pickup', label: 'Récupération prévue', type: 'datetime' },
-      { name: 'place', label: 'Emplacement', placeholder: 'Ex. : étagère B' },
-      { name: 'by', label: 'Pris par', type: 'staff' },
-      { name: 'notes', label: 'Description / notes', type: 'textarea', rows: 2, placeholder: 'Ex. : valise rouge + sac de golf' },
-      { name: 'out', label: 'Récupéré le', type: 'datetime' },
-    ],
-    columns: [
-      { label: 'Ticket', render: (x) => `<b style="font-size:16px">#${esc(x.ticket)}</b>` },
-      { label: 'Client', render: (x) => `<b>${esc(x.guest)}</b>${x.room ? ` <span class="pill">ch. ${esc(x.room)}</span>` : ''}` },
-      { label: 'Bagages', render: (x) => `${esc(x.pieces)}${x.notes ? `<div class="small muted">${esc(x.notes)}</div>` : ''}` },
-      { label: 'Emplacement', key: 'place' },
-      { label: 'Déposé', render: (x) => `<span class="nowrap">${App.fmtDateTime(x.dateIn)}</span>` },
-      { label: 'Récupération', render: (x) => (x.out ? `<span class="pill st-done">Récupéré ${App.fmtDateTime(x.out)}</span>` : `<span class="nowrap">${App.fmtDateTime(x.pickup) || '—'}</span>`) },
-    ],
-    rowActions: (x) => `<button class="btn btn-sm" data-act="print">${App.icon('printer')} Ticket</button> ${x.out ? '' : '<button class="btn btn-sm btn-primary" data-act="out">Récupéré</button>'}`,
-    async onAction(act, x) {
-      if (act === 'out') await App.db.upsert('luggage', { id: x.id, out: nowLocal() });
-      if (act === 'print') {
-        const part = (who) => `<h1>${esc(App.settings.hotelName || 'Consigne bagages')}</h1><div>${who}</div><div class="big">N° ${esc(x.ticket)}</div>
-          <div>Client : <b>${esc(x.guest)}</b> ${x.room ? '— ch. ' + esc(x.room) : ''}</div><div>Bagages : ${esc(x.pieces)} ${x.notes ? '— ' + esc(x.notes) : ''}</div>
-          <div>Déposé le ${App.fmtDateTime(x.dateIn)}</div>`;
-        App.printHtml('Ticket bagage ' + x.ticket, part('Partie client — à présenter pour récupérer vos bagages') + '<div class="cut"></div>' + part('Partie à attacher au bagage'));
-      }
-    },
-  });
 
   // ---------- Maintenance ----------
   const PRIOS = ['Urgent', 'Normal', 'Quand possible'];
@@ -221,14 +170,53 @@
       App.printHtml('Maintenance', `<h1>Maintenance — ${new Date().toLocaleDateString('fr-FR')}</h1><table><tr><th>Lieu</th><th>Priorité</th><th>Problème</th><th>Statut</th><th>Confié à</th></tr>${rows}</table>`);
     },
     async onAction(act, x) {
-      if (act === 'fix') await App.db.upsert('maintenance', { id: x.id, status: 'Résolu', resolvedAt: nowLocal() });
+      if (act === 'fix') { await App.db.upsert('maintenance', { id: x.id, status: 'Résolu', resolvedAt: nowLocal() }); App.toast('Problème marqué comme résolu', 'ok'); }
+      if (act === 'reopen') { await App.db.upsert('maintenance', { id: x.id, status: 'Signalé', resolvedAt: '' }); App.toast('Problème rouvert', 'ok'); }
+    },
+    detail: {
+      title: 'Maintenance', icon: 'wrench',
+      heading: (x) => x.room,
+      pills: (x) => `<span class="pill ${x.status === 'Résolu' ? 'st-done' : 'st-doing'}">${esc(x.status)}</span>
+        <span class="pill ${x.priority === 'Urgent' ? 'st-todo' : x.priority === 'Normal' ? 'st-doing' : ''}">${esc(x.priority)}</span>
+        ${x.roomBlocked && x.status !== 'Résolu' ? `<span class="pill st-todo">${App.icon('ban')} Hors service</span>` : ''}`,
+      rows: (x) => [
+        ['Problème', esc(x.issue)],
+        ['Signalé le', esc(App.fmtDateTime(x.date))],
+        ['Signalé par', esc(x.reportedBy)],
+        ['Confié à', esc(x.assignedTo)],
+        ['Suivi', esc(x.notes)],
+        ['Résolu le', x.status === 'Résolu' && x.resolvedAt ? esc(App.fmtDateTime(x.resolvedAt)) : ''],
+      ],
+      actions: (x) => (x.status !== 'Résolu'
+        ? `<button type="button" class="btn btn-primary" data-act="fix">${App.icon('check')} Résolu</button>`
+        : `<button type="button" class="btn" data-act="reopen">${App.icon('undo-2')} Rouvrir</button>`),
     },
   });
+
+  App.extraSelftests = App.extraSelftests || [];
+  App.extraSelftests.push(['fiche maintenance', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const tmp = await App.db.upsert('maintenance', { room: 'Zz 999', issue: 'Fuite test', priority: 'Normal', status: 'Signalé', date: nowLocal() });
+    App.views.maintenance && (await App.go('maintenance'));
+    const tr = App.$(`#view tr[data-id="${tmp.id}"]`);
+    if (!tr) throw new Error('la ligne de maintenance n’apparaît pas');
+    tr.querySelector('td').click();
+    await wait(250);
+    const m = App.$('.lf-modal');
+    if (!m || !/Fuite test/.test(m.textContent)) throw new Error('la fiche de maintenance ne s’ouvre pas au clic');
+    console.log('SHOT maintenance-detail');
+    await wait(300);
+    m.querySelector('[data-act="fix"]').click();
+    await wait(400);
+    if ((await App.db.list('maintenance')).find((x) => x.id === tmp.id)?.status !== 'Résolu') throw new Error('« Résolu » depuis la fiche ne fonctionne pas');
+    await App.db.remove('maintenance', tmp.id);
+    await App.refresh();
+  }]);
 
   // ---------- Répertoire ----------
   const CONTACT_CATS = ['Urgences', 'Taxis / transports', 'Restaurants', 'Techniciens / dépannage', 'Fournisseurs', 'Direction / équipe', 'Tourisme / loisirs', 'Santé', 'Autre'];
   makeRegister({
-    id: 'contacts', collection: 'contacts', title: 'Répertoire', icon: 'book-user', newLabel: 'Nouveau contact', newTitle: 'Nouveau contact',
+    id: 'contacts', parent: 'dashboard', collection: 'contacts', title: 'Répertoire', icon: 'book-user', newLabel: 'Nouveau contact', newTitle: 'Nouveau contact',
     empty: 'Aucun contact.',
     tabs: [{ id: 'all', label: 'Tous', filter: () => true }, ...CONTACT_CATS.map((c) => ({ id: c, label: c, filter: (x) => x.category === c }))],
     search: ['name', 'category', 'phone', 'email', 'notes', 'address'],

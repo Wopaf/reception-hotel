@@ -72,21 +72,26 @@ const escHtml = (s) => String(s || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;'
 const nl2br = (s) => escHtml(s).replace(/\r?\n/g, '<br>');
 
 // Version HTML de la réponse : texte, bannière de l'hôtel (image intégrée), puis message d'origine en retrait.
-function buildHtml({ text, html, quote, bannerAlt, hasBanner }) {
+function buildHtml({ text, html, quote, bannerAlt, hasBanner, hasHeader }) {
   const body = html ? sanitizeMailHtml(html) : nl2br(text);
-  return `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#222">${body}</div>`
+  return (hasHeader ? `<div style="margin-bottom:18px"><img src="cid:entete-hotel" alt="${escHtml(bannerAlt)}" style="display:block;max-width:600px;width:100%;height:auto;border:0"></div>` : '')
+    + `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.55;color:#222">${body}</div>`
     + (hasBanner ? `<div style="margin-top:18px"><img src="cid:banniere-hotel" alt="${escHtml(bannerAlt)}" style="display:block;max-width:600px;width:100%;height:auto;border:0"></div>` : '')
     + (quote ? `<div style="margin-top:22px;padding-left:12px;border-left:3px solid #ddd;color:#666;font-family:Arial,Helvetica,sans-serif;font-size:13px;line-height:1.5">${nl2br(quote.replace(/^> ?/gm, ''))}</div>` : '');
 }
 
-async function sendReply(mailService, acc, original, { to, cc, subject, text, html, quote, fromName, bannerPath, messageId }) {
+async function sendReply(mailService, acc, original, { to, cc, subject, text, html, quote, fromName, bannerPath, headerPath, messageId, files = [] }) {
   const references = [original.references, original.messageId].filter(Boolean).join(' ').trim();
   const raw = await compile({
     from: { name: fromName || acc.label || acc.user, address: acc.user },
     to, cc: cc || undefined, subject,
     text: text + (quote ? `\n\n${quote}` : ''),
-    html: buildHtml({ text, html, quote, bannerAlt: fromName, hasBanner: !!bannerPath }),
-    attachments: bannerPath ? [{ filename: 'banniere.png', path: bannerPath, cid: 'banniere-hotel', contentDisposition: 'inline' }] : [],
+    html: buildHtml({ text, html, quote, bannerAlt: fromName, hasBanner: !!bannerPath, hasHeader: !!headerPath }),
+    attachments: [
+      ...(headerPath ? [{ filename: 'entete.png', path: headerPath, cid: 'entete-hotel', contentDisposition: 'inline' }] : []),
+      ...(bannerPath ? [{ filename: 'banniere.png', path: bannerPath, cid: 'banniere-hotel', contentDisposition: 'inline' }] : []),
+      ...files.map((f) => ({ filename: require('path').basename(f), path: f })),
+    ],
     messageId: messageId || undefined,
     inReplyTo: original.messageId || undefined,
     references: references || undefined,

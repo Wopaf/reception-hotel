@@ -23,6 +23,7 @@ function snapshot(m, dir) {
     text: String(m.text || m.snippet || '').slice(0, TEXT_LIMIT),
     rich: m.rich && m.rich.length < TEXT_LIMIT * 2 ? m.rich : '',
     attachments: m.attachments || [],
+    ...(m.attKey ? { attKey: m.attKey, attMeta: m.attMeta } : {}),
     source: 'auto',
     addedAt: new Date().toISOString(),
   };
@@ -184,12 +185,26 @@ class Clients {
     const entry = {
       id: crypto.randomUUID(), ref: d.messageId, mailId: null, dir: 'out', date: new Date().toISOString(),
       from: '', to: [d.to, d.cc].filter(Boolean).join(', '), subject: d.subject || '(sans objet)',
-      text: String(d.text || '').slice(0, TEXT_LIMIT), rich: d.rich || '', attachments: [], source: 'app', addedBy: d.by || '', addedAt: new Date().toISOString(),
+      text: String(d.text || '').slice(0, TEXT_LIMIT), rich: d.rich || '', attachments: (d.attMeta || []).map((a) => a.name),
+      ...(d.attKey ? { attKey: d.attKey, attMeta: d.attMeta } : {}), source: 'app', addedBy: d.by || '', addedAt: new Date().toISOString(),
     };
     (c.entries ||= []).push(entry);
     c.updatedAt = entry.date;
     this.store.save();
     return entry;
+  }
+
+  // Note interne sur un mail du dossier (affichée au-dessus du mail). Texte vide = note supprimée.
+  setEntryNote(id, entryId, text, by = '') {
+    const c = this.get(id);
+    const e = c && (c.entries || []).find((x) => x.id === entryId);
+    if (!e) throw new Error('Mail introuvable dans ce dossier.');
+    const t = String(text || '').trim().slice(0, 4000);
+    if (t) e.note = { text: t, by: String(by || ''), at: new Date().toISOString() };
+    else delete e.note;
+    c.updatedAt = new Date().toISOString();
+    this.store.save();
+    return e;
   }
 
   removeEntry(id, entryId) {

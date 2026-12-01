@@ -13,8 +13,16 @@ const outgoing = require('./src/outgoing');
 const { Clients } = require('./src/clients');
 const { htmlToRich, sanitizeMailHtml } = require('./src/richtext');
 const { MailHtmlStore } = require('./src/mailhtml');
+const { AttachmentStore, DANGEROUS } = require('./src/attachments');
+const { dueOccurrence } = require('./src/reminders');
+const { Cloud, memoryBackend } = require('./src/cloud');
 
 const SELFTEST = process.argv.includes('--selftest');
+// Le son des notifications peut être joué sans clic préalable dans la fenêtre.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+let attStore = null; // pièces jointes enregistrées (dossier « mails-pj »)
+let cloud = null; // synchronisation entre PC (Firebase)
+const cloudTestBase = { password: 'secret' }; // tests automatiques : « Firebase » en mémoire
 if (SELFTEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'reception-selftest-')));
 
 // Identifiant Windows de l'app (barre des tâches, notifications). La version de développement et les tests
@@ -91,16 +99,158 @@ function contextMenu(p) {
   if (items.length) emit('ctx:menu', { items, x: p.x, y: p.y, linkURL: link, linkText: p.linkText || '' });
 }
 
+// Raccourcis : seulement ce qu'il faut (nom, pictogramme, cible), avec des longueurs raisonnables.
+// Raccourcis du menu : liens (cible) et menus (type « menu », qui regroupent des liens via « parent »).
+function cleanShortcuts(list) {
+  const items = (Array.isArray(list) ? list : []).slice(0, 80).map((x) => ({
+    id: String(x.id || '').slice(0, 40) || require('crypto').randomUUID(),
+    name: String(x.name || '').trim().slice(0, 60) || (x.type === 'menu' ? 'Menu' : 'Raccourci'),
+    icon: /^[a-z0-9-]{1,60}$/.test(String(x.icon || '')) ? x.icon : (x.type === 'menu' ? 'folder' : 'link'),
+    ...(x.type === 'menu' ? { type: 'menu' } : { target: String(x.target || '').trim().slice(0, 2000), parent: String(x.parent || '').slice(0, 40) }),
+  })).filter((x) => x.type === 'menu' || x.target);
+  const menus = new Set(items.filter((x) => x.type === 'menu').map((x) => x.id));
+  for (const x of items) if (x.parent !== undefined && !menus.has(x.parent)) x.parent = '';
+  return items;
+}
+// « www.site.fr » ou « site.fr » → https://… ; un chemin de l'ordinateur reste tel quel.
+function shortcutTarget(t) {
+  t = String(t || '').trim().replace(/^"(.*)"$/, '$1');
+  if (/^(https?:|mailto:)/i.test(t)) return t;
+  if (/^[a-z]:[\\/]|^\\\\/i.test(t)) return t; // C:\… ou \\serveur\…
+  if (/^[\w-]+(\.[\w-]+)+(\/|$)/i.test(t)) return 'https://' + t;
+  return t;
+}
+
+// ---------- Connexion internet ----------
+// Vraie vérification (pas seulement « carte réseau branchée ») : connexion rapide à deux serveurs très fiables.
+let netOnline = true;
+function probe(host) {
+  return new Promise((resolve) => {
+    const sock = require('net').connect({ host, port: 443, timeout: 4000 });
+    const done = (ok) => { sock.destroy(); resolve(ok); };
+    sock.once('connect', () => done(true));
+    sock.once('timeout', () => done(false));
+    sock.once('error', () => done(false));
+  });
+}
+async function checkNet() {
+  const ok = (await Promise.all(['1.1.1.1', '8.8.8.8'].map(probe))).some(Boolean);
+  if (ok !== netOnline) {
+    netOnline = ok;
+    emit('net:status', ok);
+    if (ok && mail) mail.kick(); // connexion revenue : relève tout de suite
+  }
+  return ok;
+}
+
+// ---------- Déplacer un mail (Archives, Spam, Corbeille) ----------
+// Sur le serveur, puis dans l'application (le mail reste visible dans le dossier correspondant).
+async function moveMail(m, kind, by) {
+  const acc = mail.accountById(m.accountId);
+  if (!acc) throw new Error('Boîte mail introuvable pour ce mail.');
+  let res;
+  try {
+    res = SELFTEST ? { folder: { spam: 'Spam', trash: 'Corbeille' }[kind] || 'Archives', uid: null, uidValidity: null } : await outgoing.moveTo(mail, acc, m, kind);
+  } catch (err) { throw new Error(humanError(err)); }
+  Object.assign(m, { box: kind, serverFolder: res.folder, serverUid: res.uid, serverUidValidity: res.uidValidity, movedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+  // Archivé = considéré comme traité ; spam = sort des mails à traiter.
+  if (kind !== 'trash' && m.status !== 'done') { m.status = 'done'; if (kind === 'archive' && !m.assignee) m.assignee = by || ''; }
+  if (kind === 'spam') clients.forget(m);
+  store.save();
+  return res.folder;
+}
+
+// ---------- Expéditeurs indésirables ----------
+// Adresses complètes (pub@exemple.fr) ou domaines entiers (@exemple.fr).
+const normAddr = (a) => String(a || '').trim().toLowerCase().replace(/^.*<([^>]+)>.*$/, '$1');
+function cleanSpamList(list) {
+  return [...new Set((Array.isArray(list) ? list : []).map(normAddr)
+    .map((x) => (x.includes('@') ? x : '@' + x))
+    .filter((x) => /^[^\s@]*@[^\s@]+\.[^\s@]+$/.test(x)))].slice(0, 2000);
+}
+const spamList = () => store.data.settings.spamSenders || [];
+function isBlocked(addr) {
+  const a = normAddr(addr);
+  if (!a.includes('@')) return false;
+  const domain = a.slice(a.indexOf('@'));
+  return spamList().some((x) => x === a || (x.startsWith('@') && (domain === x || domain.endsWith('.' + x.slice(1)))));
+}
+function blockSender(addr) {
+  const a = normAddr(addr);
+  if (!a.includes('@') || isBlocked(a)) return '';
+  store.data.settings.spamSenders = cleanSpamList([...spamList(), a]);
+  store.save();
+  emit('settings:changed', {});
+  return a;
+}
+function unblockSender(addr) {
+  const a = normAddr(addr);
+  const before = spamList().length;
+  // Retire l'adresse (un domaine entier n'est retiré que si c'est lui qu'on demande : « @domaine.fr »).
+  store.data.settings.spamSenders = spamList().filter((x) => x !== a);
+  if (spamList().length !== before) { store.save(); emit('settings:changed', {}); }
+  return true;
+}
+// Après chaque relève : les nouveaux mails des expéditeurs indésirables vont directement dans Spam.
+let autoSpamRunning = false;
+async function autoSpam() {
+  if (autoSpamRunning) return;
+  const todo = store.data.mails.filter((m) => !m.box && !m.spamChecked && isBlocked(m.from));
+  for (const m of store.data.mails) if (!m.box && !m.spamChecked) m.spamChecked = true;
+  if (!todo.length) return;
+  autoSpamRunning = true;
+  let moved = 0;
+  try {
+    for (const m of todo) {
+      try { await moveMail(m, 'spam', ''); m.autoSpam = true; moved++; } catch (err) { console.error('[Spam auto]', err.message); }
+    }
+  } finally {
+    autoSpamRunning = false;
+    store.save();
+    if (moved) emit('mails:changed', {});
+  }
+}
+
 function emit(event, payload) {
   if (win && !win.isDestroyed()) win.webContents.send('event', event, payload);
 }
 
 function notify(title, body) {
   if (Notification.isSupported()) {
-    const n = new Notification({ title, body, silent: !store.data.settings.sound, icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png') });
+    // Son : activé par défaut (réglage « Son des notifications »). Il est joué par l'application elle-même,
+    // pour être entendu même si Windows coupe le son des notifications ; la notification Windows reste donc silencieuse.
+    if (store.data.settings.sound !== false) emit('sound:play', {});
+    const n = new Notification({ title, body, silent: true, icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png') });
     n.on('click', () => { if (win) { win.show(); win.focus(); } });
     n.show();
   }
+}
+
+// ---------- Rappels ----------
+// Vérifiés toutes les 15 secondes : à l'échéance, notification Windows, fenêtre ramenée au premier plan
+// et clignotante, et grande alerte dans l'application (avec son).
+function checkReminders() {
+  const now = Date.now();
+  let fired = 0;
+  for (const r of store.data.reminders || []) {
+    const occ = dueOccurrence(r, now);
+    if (!occ) continue;
+    if (occ.snooze) delete r.snoozeUntil; else r.firedKey = occ.key;
+    r.lastFiredAt = new Date(now).toISOString();
+    fired++;
+    const at = new Date(occ.time).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    notify(`Rappel — ${at}`, r.title + (r.who ? ` (pour ${r.who})` : ''));
+    emit('reminder:due', { ...r, dueAt: occ.time });
+  }
+  if (!fired) return 0;
+  store.save();
+  emit('reminders:changed', {});
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.flashFrame(true);
+  }
+  return fired;
 }
 
 // ---------- Comptes (on ne renvoie jamais les mots de passe à l'interface) ----------
@@ -136,25 +286,6 @@ function scheduleSync() {
   syncTimer = setInterval(() => mail.syncAll().catch((e) => console.error(e)), min * 60000);
 }
 
-// ---------- Rappels des tâches ----------
-function checkReminders() {
-  const now = Date.now();
-  let changed = false;
-  for (const t of store.data.tasks) {
-    if (t.done || t.notified || !t.due) continue;
-    if (new Date(t.due).getTime() <= now) {
-      t.notified = true;
-      changed = true;
-      notify(`Rappel${t.room ? ' — ch. ' + t.room : ''}`, t.title);
-      emit('task:due', t);
-    }
-  }
-  if (changed) {
-    store.save();
-    emit('tasks:changed', {});
-  }
-}
-
 // ---------- IPC ----------
 function registerIpc() {
   const handle = (channel, fn) => ipcMain.handle(channel, (_e, ...args) => fn(...args));
@@ -173,6 +304,8 @@ function registerIpc() {
   });
   handle('settings:set', (patch) => {
     const { accounts, ...rest } = patch; // les comptes passent par accounts:*
+    if ('shortcuts' in rest) rest.shortcuts = cleanShortcuts(rest.shortcuts);
+    if ('spamSenders' in rest) rest.spamSenders = cleanSpamList(rest.spamSenders);
     Object.assign(store.data.settings, rest);
     store.save();
     if ('syncIntervalMin' in rest) scheduleSync();
@@ -293,6 +426,66 @@ function registerIpc() {
     return true;
   });
 
+  // ---------- Pièces jointes ----------
+  const MAX_SEND = 20 * 1024 * 1024; // la plupart des messageries refusent au-delà de 20 à 25 Mo
+  const fileInfo = (f) => {
+    try {
+      const st = fs.statSync(f);
+      return st.isFile() ? { path: f, name: path.basename(f), size: st.size } : null;
+    } catch (_) { return null; }
+  };
+  const checkFiles = (files) => {
+    const list = (Array.isArray(files) ? files : []).map(String).map(fileInfo);
+    if (list.some((x) => !x)) throw new Error('Un fichier joint est introuvable : il a peut-être été déplacé ou supprimé.');
+    const total = list.reduce((n, x) => n + x.size, 0);
+    if (total > MAX_SEND) throw new Error(`Pièces jointes trop lourdes (${(total / 1048576).toFixed(1)} Mo) : 20 Mo au maximum par mail.`);
+    return list.map((x) => x.path);
+  };
+  // Choisir des fichiers à joindre (fenêtre Windows « Ouvrir »).
+  handle('att:pick', async () => {
+    if (SELFTEST) {
+      const f = path.join(os.tmpdir(), 'reception-test-piece-jointe.txt');
+      fs.writeFileSync(f, 'Pièce jointe de test');
+      return [fileInfo(f)];
+    }
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, { title: 'Joindre des fichiers', properties: ['openFile', 'multiSelections'] });
+    return canceled ? [] : filePaths.map(fileInfo).filter(Boolean);
+  });
+  // Fichiers glissés dans la fenêtre d'écriture : nom et taille.
+  handle('att:stat', (paths) => (Array.isArray(paths) ? paths : []).map(String).map(fileInfo).filter(Boolean));
+  // Ouvrir une pièce jointe avec le programme habituel de Windows (lecteur PDF, visionneuse d'images…).
+  handle('att:open', async (kind, id, i, name) => {
+    const f = await mail.attachmentFile(kind, id, i, name);
+    if (DANGEROUS.test(f.name)) throw new Error(`Par sécurité, « ${f.name} » ne peut pas être ouvert directement (programme ou script). Téléchargez-le si vous êtes sûr de sa provenance.`);
+    if (SELFTEST) return f.path;
+    const err = await shell.openPath(f.path);
+    if (err) throw new Error('Impossible d’ouvrir ce fichier : ' + err);
+    return f.path;
+  });
+  // Télécharger (enregistrer sous…) une pièce jointe, dans « Téléchargements » par défaut.
+  handle('att:save', async (kind, id, i, name) => {
+    const f = await mail.attachmentFile(kind, id, i, name);
+    const { canceled, filePath } = SELFTEST ? { filePath: path.join(os.tmpdir(), `reception-test-${Date.now()}-${f.name}`) } : await dialog.showSaveDialog(win, {
+      title: 'Enregistrer la pièce jointe',
+      defaultPath: path.join(app.getPath('downloads'), f.name),
+    });
+    if (canceled || !filePath) return '';
+    fs.copyFileSync(f.path, filePath);
+    return filePath;
+  });
+  // Afficher le fichier téléchargé dans l'explorateur.
+  handle('app:selftest', () => SELFTEST);
+  // ---------- Synchronisation entre PC (Firebase) ----------
+  handle('cloud:status', () => cloud.status());
+  handle('cloud:connect', (input) => cloud.connect(input || {}));
+  handle('cloud:disconnect', () => cloud.disconnect());
+  handle('cloud:retry', async () => { await cloud.start(); return cloud.status(); });
+  // « Utiliser sans synchronisation » : ce PC seulement (on peut connecter Firebase plus tard dans Paramètres → Données).
+  handle('cloud:skip', () => { store.data.settings.cloudSkipped = true; store.save(); return cloud.status(); });
+  handle('reminders:check', () => checkReminders());
+  handle('app:version', () => app.getVersion());
+  handle('att:reveal', (p) => { if (p && fs.existsSync(p)) shell.showItemInFolder(p); return true; });
+
   handle('mail:list', () => store.data.mails.map(({ text, rich, ...m }) => m));
   handle('sent:list', () => (store.data.sent || []).map(({ text, rich, ...m }) => m));
   handle('sent:get', (id) => (store.data.sent || []).find((x) => x.id === id) || null);
@@ -300,6 +493,55 @@ function registerIpc() {
   // Version HTML d'origine (affichage fidèle). null si le mail n'en a pas ou si le serveur est injoignable.
   handle('mail:html', async (kind, id) => {
     try { return kind === 'entry' ? await mail.entryHtml(id) : await mail.htmlOf(kind === 'sent' ? 'sent' : 'mail', id); } catch (err) { console.error('[HTML]', err.message); return null; }
+  });
+  // Télécharger un mail en PDF : en-tête (objet, de, à, date) puis le contenu avec sa mise en forme d'origine.
+  // opts.header = false : seulement le contenu du mail, sans l'en-tête (objet, de, à, date).
+  handle('mail:pdf', async (id, opts = {}) => {
+    const m = store.data.mails.find((x) => x.id === id);
+    if (!m) throw new Error('Mail introuvable.');
+    let html = null;
+    try { html = await mail.htmlOf('mail', id); } catch (_) { /* hors connexion : version texte */ }
+    const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const date = new Date(m.date).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const body = html || `<div style="white-space:pre-wrap">${esc(m.text || m.snippet || '')}</div>`;
+    const page = `<!doctype html><html><head><meta charset="utf-8">
+      <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data: https:">
+      <style>
+        body { font-family: Arial, Helvetica, sans-serif; font-size: 13px; color: #222; margin: 0; }
+        .pdf-head { border-bottom: 1px solid #ccc; padding-bottom: 12px; margin-bottom: 18px; }
+        .pdf-head h1 { font-size: 18px; margin: 0 0 10px; }
+        .pdf-head table { border-collapse: collapse; font-size: 12px; }
+        .pdf-head td { padding: 2px 12px 2px 0; vertical-align: top; }
+        .pdf-head td:first-child { color: #777; }
+        .pdf-body img { max-width: 100%; height: auto; }
+      </style></head><body>
+      ${opts.header === false ? '' : `<div class="pdf-head"><h1>${esc(m.subject)}</h1><table>
+        <tr><td>De</td><td>${esc(m.fromName ? `${m.fromName} <${m.from}>` : m.from)}</td></tr>
+        <tr><td>À</td><td>${esc(m.to)}</td></tr>
+        <tr><td>Date</td><td>${esc(date)}</td></tr>
+        ${m.attachments?.length ? `<tr><td>Pièces jointes</td><td>${esc(m.attachments.join(', '))}</td></tr>` : ''}
+      </table></div>`}
+      <div class="pdf-body">${body}</div></body></html>`;
+    const safeName = String(m.subject || 'mail').replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || 'mail';
+    const { canceled, filePath } = SELFTEST ? { filePath: path.join(os.tmpdir(), `reception-test-${Date.now()}.pdf`) } : await dialog.showSaveDialog(win, {
+      title: 'Enregistrer le mail en PDF',
+      defaultPath: path.join(app.getPath('documents'), `${safeName}.pdf`),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) return '';
+    // Fenêtre invisible, sans scripts ni accès à l'application : sert seulement à mettre en page le PDF.
+    const tmp = path.join(os.tmpdir(), `reception-mail-${Date.now()}.html`);
+    fs.writeFileSync(tmp, page, 'utf8');
+    const pdfWin = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    try {
+      await pdfWin.loadFile(tmp);
+      const data = await pdfWin.webContents.printToPDF({ pageSize: 'A4', printBackground: true, margins: { top: 0.6, bottom: 0.6, left: 0.6, right: 0.6 } });
+      fs.writeFileSync(filePath, data);
+    } finally {
+      pdfWin.destroy();
+      fs.unlink(tmp, () => {});
+    }
+    return filePath;
   });
   handle('mail:update', (id, patch) => {
     const m = store.data.mails.find((x) => x.id === id);
@@ -324,12 +566,16 @@ function registerIpc() {
   handle('mail:send', async (id, draft) => {
     const { m, acc } = mailAndAccount(id);
     if (!String(draft.to || '').includes('@')) throw new Error('Adresse du destinataire invalide.');
+    const files = checkFiles(draft.files);
     try {
       const banner = bannerPath();
+      const header = bannerPath('header');
       await outgoing.sendReply(mail, acc, m, {
         to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, html: draft.html, quote: draft.quote,
         fromName: store.data.settings.hotelName || acc.label,
         bannerPath: draft.withBanner !== false && fs.existsSync(banner) ? banner : null,
+        headerPath: draft.withBanner !== false && fs.existsSync(header) ? header : null,
+        files,
       });
     } catch (err) {
       throw new Error('Envoi impossible : ' + humanError(err));
@@ -350,14 +596,17 @@ function registerIpc() {
     if (!acc) throw new Error('Aucune boîte mail connectée : ajoutez-en une dans Paramètres → Boîtes mail.');
     if (!String(draft.to || '').includes('@')) throw new Error('Adresse du destinataire invalide.');
     const messageId = `<${Store.newId()}@${String(acc.user).split('@')[1] || 'reception.local'}>`;
+    const files = checkFiles(draft.files);
     if (!SELFTEST) {
       try {
         const banner = bannerPath();
+        const header = bannerPath('header');
         await outgoing.sendReply(mail, acc, {}, {
           to: draft.to, cc: draft.cc, subject: draft.subject, text: draft.text, html: draft.html, quote: '',
           fromName: store.data.settings.hotelName || acc.label,
           bannerPath: draft.withBanner !== false && fs.existsSync(banner) ? banner : null,
-          messageId,
+          headerPath: draft.withBanner !== false && fs.existsSync(header) ? header : null,
+          messageId, files,
         });
       } catch (err) {
         throw new Error('Envoi impossible : ' + humanError(err));
@@ -365,7 +614,10 @@ function registerIpc() {
       setTimeout(() => mail.syncAll().catch(() => {}), 4000);
     }
     // Dans le dossier, le mail garde sa mise en forme (gras, italique, liens…).
-    if (draft.clientId) clients.addSent(draft.clientId, { ...draft, messageId, rich: draft.html ? htmlToRich(sanitizeMailHtml(draft.html)) : '' });
+    if (draft.clientId) {
+      const att = files.length ? attStore.saveFiles(files) : { key: '', meta: [] };
+      clients.addSent(draft.clientId, { ...draft, messageId, rich: draft.html ? htmlToRich(sanitizeMailHtml(draft.html)) : '', attKey: att.key, attMeta: att.meta });
+    }
     return true;
   });
 
@@ -373,22 +625,16 @@ function registerIpc() {
   // (dossiers « Archives » et « Spam »). Corbeille : déplacé puis retiré de l'application.
   for (const kind of ['archive', 'spam', 'trash']) {
     handle(`mail:${kind}`, async (id, by) => {
-      const { m, acc } = mailAndAccount(id);
-      let res;
-      try {
-        res = SELFTEST ? { folder: { spam: 'Spam', trash: 'Corbeille' }[kind] || 'Archives', uid: null, uidValidity: null } : await outgoing.moveTo(mail, acc, m, kind);
-      } catch (err) { throw new Error(humanError(err)); }
-      {
-        // Le mail reste visible dans l'application (dossier Archives, Spam ou Corbeille).
-        Object.assign(m, { box: kind, serverFolder: res.folder, serverUid: res.uid, serverUidValidity: res.uidValidity, movedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-        // Archivé = considéré comme traité ; spam = sort des mails à traiter.
-        if (kind !== 'trash' && m.status !== 'done') { m.status = 'done'; if (kind === 'archive' && !m.assignee) m.assignee = by || ''; }
-        if (kind === 'spam') clients.forget(m);
-      }
-      store.save();
-      return res.folder;
+      const { m } = mailAndAccount(id);
+      const folder = await moveMail(m, kind, by);
+      // Classé en spam à la main : l'expéditeur rejoint la liste des expéditeurs indésirables.
+      const blocked = kind === 'spam' ? blockSender(m.from) : '';
+      return { folder, blocked };
     });
   }
+  // Expéditeurs indésirables (Paramètres → Mails).
+  handle('spam:block', (addr) => blockSender(addr));
+  handle('spam:unblock', (addr) => unblockSender(addr));
   // Suppression définitive (depuis la Corbeille) : effacé de la boîte mail et de l'application.
   handle('mail:purge', async (id) => {
     const m = store.data.mails.find((x) => x.id === id);
@@ -409,8 +655,9 @@ function registerIpc() {
       if (!SELFTEST) await outgoing.restore(mail, acc, m);
     } catch (err) { throw new Error(humanError(err)); }
     const wasSpam = m.box === 'spam';
-    for (const k of ['box', 'serverFolder', 'serverUid', 'serverUidValidity', 'movedAt']) delete m[k];
-    if (wasSpam) { m.status = 'todo'; clients.update(); }
+    for (const k of ['box', 'serverFolder', 'serverUid', 'serverUidValidity', 'movedAt', 'autoSpam']) delete m[k];
+    // « Ce n'est pas un spam » : l'expéditeur sort de la liste des indésirables.
+    if (wasSpam) { m.status = 'todo'; unblockSender(m.from); clients.update(); }
     m.updatedAt = new Date().toISOString();
     store.save();
     // La relève suivante retrouve le mail dans la boîte de réception (même Message-ID) et met à jour son numéro.
@@ -426,6 +673,7 @@ function registerIpc() {
   handle('clients:remove', (id) => clients.remove(id));
   handle('clients:addEntry', (id, input) => clients.addEntry(id, input));
   handle('clients:removeEntry', (id, entryId) => clients.removeEntry(id, entryId));
+  handle('clients:entryNote', (id, entryId, text, by) => clients.setEntryNote(id, entryId, text, by));
   handle('mail:reclassify', () => mail.reclassify());
   handle('mail:syncing', () => mail.running);
   handle('classify:test', (sample) => {
@@ -460,6 +708,8 @@ function registerIpc() {
     return null;
   });
   if (SELFTEST) {
+    // Tests : simule une coupure / le retour de la connexion internet.
+    handle('test:net', (ok) => { netOnline = !!ok; emit('net:status', netOnline); return true; });
     // Tests : vrai clic droit à un endroit de la fenêtre, et lecture du presse-papiers.
     handle('test:rightclick', (x, y) => {
       const z = win.webContents.getZoomFactor();
@@ -469,6 +719,18 @@ function registerIpc() {
       return true;
     });
     handle('test:clipboard', () => clipboard.readText());
+    // Simule une modification faite sur un autre PC (écrite directement dans la base de test).
+    handle('test:cloudRemote', (col, item) => memoryBackend(cloudTestBase).write(`rh/c/${col}/${encodeURIComponent(item.id)}`, { d: JSON.stringify(item) }));
+    handle('test:attachment', (id) => {
+      const m = store.data.mails.find((x) => x.id === id);
+      const f = path.join(os.tmpdir(), 'Facture test.pdf');
+      fs.writeFileSync(f, '%PDF-1.4 test');
+      const { key, meta } = attStore.saveFiles([f]);
+      Object.assign(m, { attKey: key, attMeta: meta, attachments: meta.map((a) => a.name) });
+      store.save();
+      return meta;
+    });
+    handle('test:autospam', async () => { for (const m of store.data.mails) delete m.spamChecked; await autoSpam(); return true; });
     handle('update:simulate', () => emit('update:state', {
       status: 'ready', current: app.getVersion(), version: '9.9.9', percent: 100,
       notes: '<h2>Nouveautés</h2><ul><li><strong>Nouvel écran</strong> de test</li><li>Correction <a href="https://exemple.com" onclick="alert(1)">lien</a></li></ul><script>alert(1)</script><img src=x onerror=alert(1)>',
@@ -476,14 +738,14 @@ function registerIpc() {
   }
 
   // ---------- Bannière de l'hôtel ajoutée aux mails envoyés ----------
-  const bannerData = () => {
-    const p = bannerPath();
+  const bannerData = (kind) => {
+    const p = bannerPath(kind);
     return fs.existsSync(p) ? 'data:image/png;base64,' + fs.readFileSync(p).toString('base64') : null;
   };
-  handle('banner:get', bannerData);
-  handle('banner:choose', async () => {
+  handle('banner:get', (kind) => bannerData(kind));
+  handle('banner:choose', async (kind = 'footer') => {
     const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-      title: 'Choisir la bannière des mails',
+      title: kind === 'header' ? 'Choisir l’en-tête des mails' : 'Choisir le pied de page des mails',
       filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'] }],
       properties: ['openFile'],
     });
@@ -492,15 +754,15 @@ function registerIpc() {
     if (img.isEmpty()) throw new Error('Cette image ne peut pas être lue. Essayez un fichier PNG ou JPG.');
     // Largeur limitée à 1200 px (affichée à 600 px dans les mails) : nette sur tous les écrans et légère à envoyer.
     if (img.getSize().width > 1200) img = img.resize({ width: 1200, quality: 'best' });
-    fs.writeFileSync(bannerPath(), img.toPNG());
+    fs.writeFileSync(bannerPath(kind), img.toPNG());
     const { width, height } = img.getSize();
-    store.data.settings.mailBanner = { width, height, updatedAt: new Date().toISOString() };
+    store.data.settings[kind === 'header' ? 'mailHeader' : 'mailBanner'] = { width, height, updatedAt: new Date().toISOString() };
     store.save();
-    return bannerData();
+    return bannerData(kind);
   });
-  handle('banner:remove', () => {
-    if (fs.existsSync(bannerPath())) fs.unlinkSync(bannerPath());
-    store.data.settings.mailBanner = null;
+  handle('banner:remove', (kind = 'footer') => {
+    if (fs.existsSync(bannerPath(kind))) fs.unlinkSync(bannerPath(kind));
+    store.data.settings[kind === 'header' ? 'mailHeader' : 'mailBanner'] = null;
     store.save();
     return true;
   });
@@ -525,6 +787,26 @@ function registerIpc() {
     }
     return true;
   });
+  // Raccourcis du menu de gauche : site web (navigateur), application ou dossier de l'ordinateur.
+  handle('shortcut:open', async (id) => {
+    const sc = (store.data.settings.shortcuts || []).find((x) => x.id === id);
+    if (!sc) throw new Error('Raccourci introuvable.');
+    const t = shortcutTarget(sc.target);
+    if (/^(https?:|mailto:)/i.test(t)) { await shell.openExternal(t); return true; }
+    if (!fs.existsSync(t)) throw new Error(`Introuvable sur cet ordinateur : ${t}`);
+    const err = await shell.openPath(t);
+    if (err) throw new Error(`Impossible d'ouvrir « ${sc.name} » : ${err}`);
+    return true;
+  });
+  handle('shortcut:pick', async (kind) => {
+    const res = await dialog.showOpenDialog(win, kind === 'folder'
+      ? { title: 'Choisir un dossier', properties: ['openDirectory'] }
+      : { title: 'Choisir une application ou un fichier', properties: ['openFile'], defaultPath: process.env.ProgramFiles || undefined,
+        filters: [{ name: 'Applications et raccourcis', extensions: ['exe', 'lnk', 'url', 'bat', 'cmd', 'appref-ms'] }, { name: 'Tous les fichiers', extensions: ['*'] }] });
+    return res.canceled ? '' : res.filePaths[0] || '';
+  });
+  handle('net:status', () => netOnline);
+  handle('net:check', () => (SELFTEST ? netOnline : checkNet()));
   handle('open:external', (url) => {
     if (/^(https?:|mailto:|tel:)/i.test(url)) shell.openExternal(url);
     return true;
@@ -544,8 +826,9 @@ function registerIpc() {
 }
 
 // Fichier de la bannière, rangé avec les données de l'application.
-function bannerPath() {
-  return path.join(app.getPath('userData'), 'banniere.png');
+// Images des mails : « footer » = pied de page (bannière historique), « header » = en-tête.
+function bannerPath(kind = 'footer') {
+  return path.join(app.getPath('userData'), kind === 'header' ? 'entete.png' : 'banniere.png');
 }
 
 function setZoom(factor) {
@@ -621,7 +904,26 @@ function createWindow() {
 app.whenReady().then(() => {
   store = new Store(app.getPath('userData'));
   clients = new Clients(store);
-  mail = new MailService({ store, secrets, emit, notify, html: new MailHtmlStore(app.getPath('userData')), afterSync: () => { if (clients.update()) emit('clients:changed', {}); } });
+  attStore = new AttachmentStore(app.getPath('userData'));
+  mail = new MailService({ store, secrets, emit, notify, html: new MailHtmlStore(app.getPath('userData')), att: attStore, afterSync: () => {
+    if (cloud && cloud.applyPending()) emit('mails:changed', {}); // suivi partagé reçu avant que ce PC ait relevé le mail
+    if (clients.update()) emit('clients:changed', {});
+    autoSpam();
+  } });
+  // Synchronisation entre plusieurs PC : chaque enregistrement envoie ce qui a changé ; ce qui arrive d'un autre PC est appliqué ici.
+  cloud = new Cloud({
+    store, secrets, emit, dir: app.getPath('userData'), bannerPath,
+    backendFactory: SELFTEST ? () => memoryBackend(cloudTestBase) : undefined, // tests : base en mémoire
+    onRemote: (cols) => {
+      if (cols.includes('settings')) { scheduleSync(); if (!SELFTEST) mail.watchAll(); }
+      if (cols.includes('categories')) mail.reclassify();
+      if (cols.includes('mailstate') || cols.includes('categories')) emit('mails:changed', {});
+      if (cols.includes('clients')) emit('clients:changed', {});
+      if (cols.includes('reminders')) emit('reminders:changed', {});
+    },
+  });
+  store.onSave = () => { if (!cloud.applying) cloud.scheduleOut(); };
+  mail.isBlocked = isBlocked;
   if (SELFTEST) {
     require('./src/demo').seedDemo(store).forEach((l) => console.log('[classement] ' + l));
     store.data.settings.clientsAutoRemoved = true;
@@ -638,10 +940,13 @@ app.whenReady().then(() => {
     scheduleSync();
     setTimeout(() => mail.syncAll().catch((e) => console.error(e)), 3000);
     setTimeout(() => mail.watchAll(), 5000); // réception instantanée des nouveaux mails
-    setInterval(checkReminders, 20000);
-    setTimeout(checkReminders, 2000);
+    checkNet();
+    setInterval(checkNet, 15000); // connexion internet : vérifiée toutes les 15 secondes
+    setInterval(checkReminders, 15000); // rappels
+    setTimeout(checkReminders, 4000);
+    cloud.start(); // synchronisation entre PC (si Firebase est configuré)
   }
 });
 
-app.on('before-quit', () => { if (store) store.flush(); if (mail) mail.unwatchAll(); });
+app.on('before-quit', () => { if (store) store.flush(); if (cloud) { cloud.syncOut(); cloud.flushState(); } if (mail) mail.unwatchAll(); });
 app.on('window-all-closed', () => app.quit());

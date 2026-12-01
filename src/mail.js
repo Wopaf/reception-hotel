@@ -16,9 +16,10 @@ const MAX_PER_SYNC = 300;
 const TEXT_LIMIT = 40000;
 
 class MailService {
-  constructor({ store, secrets, emit, notify, afterSync, html }) {
+  constructor({ store, secrets, emit, notify, afterSync, html, att }) {
     this.store = store;
     this.html = html; // MailHtmlStore : version HTML d'origine des mails (affichage fidèle)
+    this.att = att; // AttachmentStore : pièces jointes enregistrées sur le disque
     this.secrets = secrets; // { encrypt(str), decrypt(str) }
     this.emit = emit; // (event, payload) => void
     this.notify = notify; // (title, body) => void
@@ -50,7 +51,7 @@ class MailService {
       return { user: acc.user, accessToken: tok.access_token };
     }
     const pass = this.secrets.decrypt(acc.passwordEnc);
-    if (!pass) throw new Error('Mot de passe manquant pour ce compte.');
+    if (!pass) throw new Error('Mot de passe à saisir sur ce PC : Paramètres → Mails → « Reconnecter ».');
     return { user: acc.user, pass };
   }
 
@@ -84,7 +85,8 @@ class MailService {
   // qu'un mail arrive et l'application le relève aussitôt. Le relevé régulier reste en secours.
   watchAll() {
     this.watchers = this.watchers || new Map();
-    const active = this.settings.accounts.filter((a) => a.enabled !== false);
+    // Boîte partagée par un autre PC mais dont le mot de passe n'a pas encore été saisi ici : pas de réception instantanée.
+    const active = this.settings.accounts.filter((a) => a.enabled !== false && (a.passwordEnc || a.refreshTokenEnc));
     const ids = new Set(active.map((a) => a.id));
     for (const [id, w] of [...this.watchers]) {
       const acc = this.accountById(id);
@@ -297,6 +299,7 @@ class MailService {
 
   notifyNew(fresh, acc) {
     if (!fresh.length || !acc.lastSync) return; // pas de notification lors de la toute première synchronisation
+    if (this.isBlocked) fresh = fresh.filter((m) => !this.isBlocked(m.from)); // expéditeurs indésirables : pas de notification
     const cats = new Map(this.store.data.categories.map((c) => [c.id, c]));
     const important = fresh.filter((m) => cats.get(m.categoryId)?.notify);
     for (const m of important.slice(0, 5)) {
@@ -320,8 +323,15 @@ class MailService {
     return changed;
   }
 
-  // Enregistre la version HTML d'origine (si le mail en a une) et la relie au mail.
+  // Enregistre la version HTML d'origine (si le mail en a une) et les pièces jointes, et les relie au mail.
   attachHtml(item, parsed) {
+    // Pièces jointes : enregistrées une seule fois (un dossier client peut déjà pointer vers elles).
+    if (this.att && !(item.attKey && item.attMeta)) {
+      const { key, meta } = this.att.saveParsed(parsed);
+      item.attKey = key;
+      item.attMeta = meta;
+      item.attachments = meta.map((a) => a.name);
+    }
     if (!this.html) return;
     const key = this.html.saveParsed(parsed);
     if (key) { this.html.remove(item.htmlKey); item.htmlKey = key; }
@@ -369,6 +379,15 @@ class MailService {
     if (item.htmlChecked && !item.htmlKey) return null;
     // Mail déjà cherché sans succès sur le serveur : on ne réessaie pas avant 6 heures.
     if (item.htmlMissingAt && Date.now() - new Date(item.htmlMissingAt).getTime() < 6 * 3600000) return null;
+    const parsed = await this.fetchParsed(kind, item);
+    if (!parsed) return null;
+    this.attachHtml(item, parsed);
+    this.store.save();
+    return item.htmlKey ? this.html.load(item.htmlKey) : null;
+  }
+
+  // Lit un mail (reçu ou envoyé) sur le serveur et l'analyse. null s'il est introuvable ou si le serveur est injoignable.
+  async fetchParsed(kind, item) {
     const acc = this.accountById(item.accountId);
     if (!acc) return null;
     // Emplacement connu sur le serveur : boîte de réception, dossier d'archive / spam, ou dossier « Envoyés ».
@@ -409,14 +428,53 @@ class MailService {
       }
       if (!source) { item.htmlMissingAt = new Date().toISOString(); return null; }
       const parsed = await simpleParser(source).catch(() => null);
-      if (!parsed) return null;
-      delete item.htmlMissingAt;
-      this.attachHtml(item, parsed);
-      this.store.save();
+      if (parsed) delete item.htmlMissingAt;
+      return parsed;
     } finally {
       await client.logout().catch(() => {});
     }
-    return item.htmlKey ? this.html.load(item.htmlKey) : null;
+  }
+
+  // Fichier d'une pièce jointe (mail reçu, envoyé, ou rangé dans un dossier client) : { path, name }.
+  // Récupérée sur le serveur si elle n'est pas encore sur le disque (mails relevés avant cette fonction).
+  async attachmentFile(kind, id, i, name) {
+    if (!this.att) throw new Error('Pièces jointes indisponibles.');
+    const pick = (it) => {
+      const meta = it.attMeta || [];
+      let n = Number(i);
+      if (name && meta[n]?.name !== name) { const k = meta.findIndex((a) => a.name === name); if (k >= 0) n = k; }
+      return meta[n] && this.att.has(it.attKey, n, meta[n].name) ? { path: this.att.file(it.attKey, n, meta[n].name), name: meta[n].name } : null;
+    };
+    if (kind === 'entry') {
+      const entry = (this.store.data.clients || []).flatMap((c) => c.entries || []).find((x) => x.id === id);
+      if (!entry) throw new Error('Mail introuvable dans le dossier.');
+      const own = pick(entry);
+      if (own) return own;
+      const same = (x) => x.id === entry.mailId || (entry.ref && x.messageId === entry.ref);
+      const m = this.store.data.mails.find(same);
+      const sm = m ? null : (this.store.data.sent || []).find(same);
+      if (!m && !sm) throw new Error('Pièce jointe indisponible : le mail d’origine n’est plus dans l’application.');
+      const r = await this.attachmentFile(m ? 'mail' : 'sent', (m || sm).id, i, name);
+      // Le dossier garde ses pièces jointes, même quand le mail d'origine sera effacé de l'application.
+      Object.assign(entry, { attKey: (m || sm).attKey, attMeta: (m || sm).attMeta, attachments: (m || sm).attachments });
+      this.store.save();
+      return r;
+    }
+    const list = kind === 'sent' ? (this.store.data.sent || []) : this.store.data.mails;
+    const item = list.find((x) => x.id === id);
+    if (!item) throw new Error('Mail introuvable.');
+    const ready = pick(item);
+    if (ready) return ready;
+    delete item.htmlMissingAt; // demande explicite : on réessaie le serveur
+    const parsed = await this.fetchParsed(kind, item);
+    if (!parsed) throw new Error('Pièce jointe indisponible : le mail est introuvable sur le serveur, ou pas de connexion internet.');
+    if (this.att && item.attKey) this.att.remove(item.attKey);
+    delete item.attKey; delete item.attMeta;
+    this.attachHtml(item, parsed);
+    this.store.save();
+    const got = pick(item);
+    if (!got) throw new Error('Pièce jointe introuvable dans ce mail (elle est peut-être trop lourde).');
+    return got;
   }
 
   // Supprime de l'application (pas du serveur) les mails traités trop anciens
@@ -435,6 +493,7 @@ class MailService {
     // (celles des mails rangés dans un dossier client sont gardées tant que le dossier les contient)
     const entries = (this.store.data.clients || []).flatMap((c) => c.entries || []);
     if (this.html) this.html.prune([...this.store.data.mails, ...this.store.data.sent, ...entries].map((x) => x.htmlKey));
+    if (this.att) this.att.prune([...this.store.data.mails, ...this.store.data.sent, ...entries].map((x) => x.attKey));
   }
 }
 

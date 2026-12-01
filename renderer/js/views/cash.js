@@ -4,7 +4,7 @@
   const BILLS = [500, 200, 100, 50, 20, 10, 5];
   const COINS = [2, 1, 0.5, 0.2, 0.1, 0.05, 0.02, 0.01];
   const DENOMS = [...BILLS, ...COINS];
-  const state = { counts: {}, expected: '', note: '' };
+  const state = { counts: {}, note: '' };
 
   const label = (d) => (d >= 1 ? `${d} €` : `${Math.round(d * 100)} c`);
   const round = (n) => Math.round(n * 100) / 100;
@@ -67,38 +67,65 @@
     async render(el) {
       const history = (await App.db.list('cashCounts')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       const float = Number(App.settings.cashFloat) || 0;
+      const dayOf = (v) => new Date(v).toLocaleDateString('fr-FR', { day: 'numeric' });
+      const monOf = (v) => new Date(v).toLocaleDateString('fr-FR', { month: 'short' }).replace('.', '');
+      const gapPill = (gap) => (gap === null || gap === undefined ? ''
+        : `<span class="cash-gap ${gap === 0 ? 'ok' : gap > 0 ? 'over' : 'under'}">${gap === 0 ? App.icon('check') + ' Juste' : gapText(gap)}</span>`);
       el.innerHTML = `
         <div class="cash-layout">
           <div class="card cash-count">
-            <div class="card-head"><h2>Comptage</h2><button class="btn btn-sm" data-reset>${App.icon('rotate-cw')} Tout remettre à zéro</button></div>
-            <p class="small muted" style="margin:0 0 12px">Appuyez sur <b>+</b> ou <b>−</b> pour chaque billet ou pièce, ou tapez directement le nombre.</p>
+            <div class="card-head"><h2>Comptage</h2>
+              <div class="row">
+                <button class="btn btn-sm" data-hist-open title="Voir les comptages déjà enregistrés">${App.icon('history')} Comptages enregistrés${history.length ? `<span class="cash-hist-n">${history.length}</span>` : ''}</button>
+                <button class="btn btn-sm" data-reset>${App.icon('rotate-cw')} Remettre à zéro</button>
+              </div></div>
             <div class="cash-cols">
-              <div class="cash-col"><h3 class="cash-group">${App.icon('banknote')} Billets</h3>${BILLS.map(rowHtml).join('')}</div>
-              <div class="cash-col"><h3 class="cash-group">${App.icon('coins')} Pièces</h3>${COINS.map(rowHtml).join('')}</div>
+              <div class="cash-col"><h3 class="cash-group">${App.icon('banknote')} Billets<span class="cash-group-sum" data-sum="bills"></span></h3>${BILLS.map(rowHtml).join('')}</div>
+              <div class="cash-col"><h3 class="cash-group">${App.icon('coins')} Pièces<span class="cash-group-sum" data-sum="coins"></span></h3>${COINS.map(rowHtml).join('')}</div>
             </div>
           </div>
           <div class="cash-side">
             <div class="card cash-total">
-              <div class="muted">Total compté</div>
-              <div class="big-total" data-total></div>
-              <div class="list-line"><span class="grow">Fond de caisse (à laisser)</span><b>${App.money(float)}</b></div>
-              <div class="list-line"><span class="grow">À remettre / déposer</span><b data-deposit></b></div>
-              <div class="list-line"><span class="grow">Espèces attendues selon le logiciel</span><input type="number" step="0.01" data-expected value="${esc(state.expected)}" style="width:120px;text-align:right" placeholder="facultatif"></div>
-              <div class="list-line"><span class="grow">Écart</span><b data-gap>—</b></div>
-              <textarea data-note rows="2" style="width:100%;margin-top:10px" placeholder="Remarque (ex. : écart expliqué par…)">${esc(state.note)}</textarea>
-              <div class="row" style="margin-top:10px"><button class="btn btn-primary" data-save>${App.icon('check')} Enregistrer le comptage</button><span class="small muted">par ${esc(App.me() || '—')}</span></div>
-            </div>
-            <div class="card cash-hist-card">
-              <h3 style="margin-bottom:8px">Comptages enregistrés${history.length ? ` <span class="small muted">(${history.length})</span>` : ''}</h3>
-              ${history.length ? `<div class="cash-history">${history.slice(0, 100).map((h) => `
-                <div class="cash-hist" data-hist="${esc(h.id)}" title="Voir le détail">
-                  <span class="grow"><b>${App.money(h.total)}</b> <span class="small muted">${App.fmtDateTime(h.createdAt)}${h.by ? ' · ' + esc(h.by) : ''}</span>${h.note ? `<div class="small muted ellipsis">${esc(h.note)}</div>` : ''}</span>
-                  ${h.gap !== null && h.gap !== undefined ? `<span class="pill ${h.gap === 0 ? 'st-done' : 'st-todo'}">écart ${gapText(h.gap)}</span>` : ''}
-                  <button type="button" class="icon-btn" data-hist-view title="Voir le détail">${App.icon('eye')}</button>
-                </div>`).join('')}</div>` : '<div class="muted small">Aucun comptage enregistré.</div>'}
+              <div class="cash-hero">
+                <span class="cash-hero-label">Total compté</span>
+                <div class="big-total" data-total></div>
+                <span class="cash-hero-pieces" data-pieces></span>
+              </div>
+              <div class="cash-calc">
+                <div class="cash-calc-line"><span>Fond de caisse <span class="muted">(à laisser)</span></span><b>− ${App.money(float)}</b></div>
+                <div class="cash-calc-line strong"><span>À remettre / déposer</span><b data-deposit></b></div>
+              </div>
+              <textarea data-note rows="2" placeholder="Remarque (facultatif)">${esc(state.note)}</textarea>
+              <button class="btn btn-primary cash-save" data-save>${App.icon('check')} Enregistrer le comptage</button>
+              <div class="cash-by small muted">Compté par <b>${esc(App.me() || '—')}</b></div>
             </div>
           </div>
         </div>`;
+
+      // Historique : dans une fenêtre, ouverte par le bouton « Comptages enregistrés ».
+      const histHtml = () => (history.length ? `<div class="cash-history cash-history-modal">${history.slice(0, 200).map((h) => `
+        <div class="cash-hist" data-hist="${esc(h.id)}" title="Voir le détail">
+          <span class="cash-date"><b>${dayOf(h.createdAt)}</b><span>${monOf(h.createdAt)}</span></span>
+          <span class="grow">
+            <span class="cash-hist-top"><b>${App.money(h.total)}</b>${gapPill(h.gap)}</span>
+            <span class="small muted">${App.fmtTime(h.createdAt)}${h.by ? ' · ' + esc(h.by) : ''}</span>
+            ${h.note ? `<div><span class="cash-note-badge" title="${esc(h.note)}">${App.icon('notebook-pen')}<span class="ellipsis">${esc(h.note)}</span></span></div>` : ''}
+          </span>
+          ${App.icon('chevron-right')}
+        </div>`).join('')}</div>` : `<div class="cash-empty">${App.icon('history')}<span>Aucun comptage enregistré.</span></div>`);
+      const openHistory = () => App.modal({
+        title: 'Comptages enregistrés', cls: 'cash-hist-modal', cancelLabel: 'Fermer',
+        html: histHtml(),
+        onOpen(body, close) {
+          body.addEventListener('click', (e) => {
+            const row = e.target.closest('[data-hist]');
+            if (!row) return;
+            close();
+            showDetail(history.find((x) => x.id === row.dataset.hist));
+          });
+        },
+      });
+      el.querySelector('[data-hist-open]').addEventListener('click', openHistory);
 
       const update = () => {
         for (const d of DENOMS) {
@@ -107,19 +134,19 @@
           el.querySelector(`[data-line="${d}"]`).classList.toggle('has', !!n);
         }
         const t = total();
+        const sub = (list) => round(list.reduce((x, d) => x + d * (Number(state.counts[d]) || 0), 0));
+        el.querySelector('[data-sum="bills"]').textContent = App.money(sub(BILLS));
+        el.querySelector('[data-sum="coins"]').textContent = App.money(sub(COINS));
+        const nb = (list) => list.reduce((x, d) => x + (Number(state.counts[d]) || 0), 0);
+        const b = nb(BILLS), c = nb(COINS);
+        el.querySelector('[data-pieces]').textContent = b || c ? `${b} billet${b > 1 ? 's' : ''} · ${c} pièce${c > 1 ? 's' : ''}` : 'Rien de compté pour l’instant';
         el.querySelector('[data-total]').textContent = App.money(t);
         el.querySelector('[data-deposit]').textContent = App.money(round(t - float));
-        const gapEl = el.querySelector('[data-gap]');
-        if (state.expected === '') { gapEl.textContent = '—'; gapEl.style.color = ''; return; }
-        const gap = round(t - float - Number(state.expected));
-        gapEl.textContent = gapText(gap);
-        gapEl.style.color = gap === 0 ? 'var(--ok)' : 'var(--danger)';
       };
       update();
 
       el.addEventListener('input', (e) => {
         if (e.target.dataset.d) state.counts[e.target.dataset.d] = e.target.value === '' ? '' : Math.max(0, Math.floor(Number(e.target.value)));
-        if ('expected' in e.target.dataset) state.expected = e.target.value;
         if ('note' in e.target.dataset) state.note = e.target.value;
         update();
       });
@@ -138,15 +165,10 @@
           update();
           return;
         }
-        const hist = e.target.closest('[data-hist]');
-        if (hist) {
-          const h = history.find((x) => x.id === hist.dataset.hist);
-          await showDetail(h);
-        }
       });
       el.querySelector('[data-reset]').addEventListener('click', async () => {
         if (total() && !(await App.confirm('Remettre tout le comptage à zéro ?', 'Remettre à zéro'))) return;
-        state.counts = {}; state.expected = ''; state.note = '';
+        state.counts = {}; state.note = '';
         App.refresh();
       });
       el.querySelector('[data-save]').addEventListener('click', async () => {
@@ -156,10 +178,8 @@
         for (const d of DENOMS) if (Number(state.counts[d])) counts[d] = Number(state.counts[d]);
         await App.db.upsert('cashCounts', {
           total: t, float, counts, by: App.me(), note: state.note,
-          expected: state.expected === '' ? null : Number(state.expected),
-          gap: state.expected === '' ? null : round(t - float - Number(state.expected)),
         });
-        state.counts = {}; state.expected = ''; state.note = '';
+        state.counts = {}; state.note = '';
         App.toast('Comptage enregistré', 'ok');
         App.refresh();
       });
@@ -176,11 +196,22 @@
       el.querySelector('[data-step="-1"][data-for="50"]').click();
       el.querySelector('[data-step="-1"][data-for="50"]').click();
       if (!/80,00/.test(el.querySelector('[data-total]').textContent)) throw new Error('les boutons + / − ne comptent pas juste : ' + el.querySelector('[data-total]').textContent);
+      if (/Attendu selon le logiciel/.test(el.textContent)) throw new Error('« Attendu selon le logiciel » est encore affiché');
+      // Remarque gardée avec le comptage.
+      const note = el.querySelector('[data-note]');
+      note.value = 'Test de remarque';
+      note.dispatchEvent(new Event('input', { bubbles: true }));
       // Enregistrer, ouvrir le détail, supprimer avec confirmation.
       el.querySelector('[data-save]').click();
       await wait(400);
-      const row = App.$('#view [data-hist]');
-      if (!row) throw new Error('le comptage enregistré n’apparaît pas');
+      if (App.$('#view .cash-hist-card')) throw new Error('l’historique occupe encore une colonne de la page');
+      App.$('#view [data-hist-open]').click();
+      await wait(250);
+      const row = App.$('.cash-hist-modal [data-hist]');
+      if (!row) throw new Error('le comptage enregistré n’apparaît pas dans « Comptages enregistrés »');
+      if (!row.querySelector('.cash-note-badge')) throw new Error('remarque absente de l’historique');
+      console.log('SHOT cash-list');
+      await wait(300);
       row.click();
       await wait(250);
       if (!/× 4/.test(App.$('.modal').textContent)) throw new Error('le détail du comptage ne s’affiche pas');
