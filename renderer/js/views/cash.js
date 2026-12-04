@@ -14,7 +14,7 @@
 
   const rowHtml = (d) => `
     <div class="cash-line ${Number(state.counts[d]) ? 'has' : ''}" data-line="${d}">
-      <span class="denom ${d >= 5 ? 'bill' : 'coin'}">${label(d)}</span>
+      <span class="denom ${d >= 5 ? 'bill' : 'coin'}" data-v="${d}">${label(d)}</span>
       <div class="stepper">
         <button type="button" class="step" data-step="-1" data-for="${d}" title="Retirer 1" aria-label="Retirer un ${label(d)}">${App.icon('minus')}</button>
         <input type="number" min="0" step="1" inputmode="numeric" data-d="${d}" value="${esc(state.counts[d] ?? '')}" placeholder="0" aria-label="Nombre de ${label(d)}">
@@ -36,7 +36,7 @@
         </div>
         ${used.length ? `<table class="table cash-table">
           <thead><tr><th>Valeur</th><th class="right">Nombre</th><th class="right">Montant</th></tr></thead>
-          <tbody>${used.map((d) => `<tr><td><span class="denom sm ${d >= 5 ? 'bill' : 'coin'}">${label(d)}</span></td><td class="right">× ${h.counts[d]}</td><td class="right">${App.money(d * h.counts[d])}</td></tr>`).join('')}</tbody>
+          <tbody>${used.map((d) => `<tr><td><span class="denom sm ${d >= 5 ? 'bill' : 'coin'}" data-v="${d}">${label(d)}</span></td><td class="right">× ${h.counts[d]}</td><td class="right">${App.money(d * h.counts[d])}</td></tr>`).join('')}</tbody>
         </table>` : '<p class="muted">Aucun billet ni pièce saisi.</p>'}
         <div class="cash-summary">
           <div class="list-line"><span class="grow">Fond de caisse (laissé)</span><b>${App.money(h.float)}</b></div>
@@ -63,7 +63,7 @@
   }
 
   App.register('cash', {
-    title: 'Caisse', icon: 'banknote', fit: true,
+    title: 'Caisse', icon: 'banknote', fit: true, heading: true,
     async render(el) {
       const history = (await App.db.list('cashCounts')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       const float = Number(App.settings.cashFloat) || 0;
@@ -80,8 +80,8 @@
                 <button class="btn btn-sm" data-reset>${App.icon('rotate-cw')} Remettre à zéro</button>
               </div></div>
             <div class="cash-cols">
-              <div class="cash-col"><h3 class="cash-group">${App.icon('banknote')} Billets<span class="cash-group-sum" data-sum="bills"></span></h3>${BILLS.map(rowHtml).join('')}</div>
-              <div class="cash-col"><h3 class="cash-group">${App.icon('coins')} Pièces<span class="cash-group-sum" data-sum="coins"></span></h3>${COINS.map(rowHtml).join('')}</div>
+              <div class="cash-col"><h3 class="cash-group">${App.icon('banknote')} Billets<span class="cash-group-sum" data-gsum="bills"></span></h3>${BILLS.map(rowHtml).join('')}</div>
+              <div class="cash-col"><h3 class="cash-group">${App.icon('coins')} Pièces<span class="cash-group-sum" data-gsum="coins"></span></h3>${COINS.map(rowHtml).join('')}</div>
             </div>
           </div>
           <div class="cash-side">
@@ -134,11 +134,12 @@
           el.querySelector(`[data-line="${d}"]`).classList.toggle('has', !!n);
         }
         const t = total();
-        const sub = (list) => round(list.reduce((x, d) => x + d * (Number(state.counts[d]) || 0), 0));
-        el.querySelector('[data-sum="bills"]').textContent = App.money(sub(BILLS));
-        el.querySelector('[data-sum="coins"]').textContent = App.money(sub(COINS));
         const nb = (list) => list.reduce((x, d) => x + (Number(state.counts[d]) || 0), 0);
         const b = nb(BILLS), c = nb(COINS);
+        // Total de chaque catégorie, à droite de son titre.
+        const part = (list) => round(list.reduce((x, d) => x + d * (Number(state.counts[d]) || 0), 0));
+        el.querySelector('[data-gsum="bills"]').textContent = b ? App.money(part(BILLS)) : '';
+        el.querySelector('[data-gsum="coins"]').textContent = c ? App.money(part(COINS)) : '';
         el.querySelector('[data-pieces]').textContent = b || c ? `${b} billet${b > 1 ? 's' : ''} · ${c} pièce${c > 1 ? 's' : ''}` : 'Rien de compté pour l’instant';
         el.querySelector('[data-total]').textContent = App.money(t);
         el.querySelector('[data-deposit]').textContent = App.money(round(t - float));
@@ -203,10 +204,10 @@
       note.dispatchEvent(new Event('input', { bubbles: true }));
       // Enregistrer, ouvrir le détail, supprimer avec confirmation.
       el.querySelector('[data-save]').click();
-      await wait(400);
+      for (let i = 0; i < 40 && !App.$('#view .cash-hist-n'); i++) await wait(50); // enregistré : la page est redessinée
       if (App.$('#view .cash-hist-card')) throw new Error('l’historique occupe encore une colonne de la page');
       App.$('#view [data-hist-open]').click();
-      await wait(250);
+      for (let i = 0; i < 40 && !App.$('.cash-hist-modal [data-hist]'); i++) await wait(50);
       const row = App.$('.cash-hist-modal [data-hist]');
       if (!row) throw new Error('le comptage enregistré n’apparaît pas dans « Comptages enregistrés »');
       if (!row.querySelector('.cash-note-badge')) throw new Error('remarque absente de l’historique');

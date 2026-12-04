@@ -1,7 +1,7 @@
 // Dossiers clients : un dossier par client, avec l'historique complet des échanges.
 // Les dossiers sont créés à la main (menu « ⋯ » d'un mail, ou page Dossiers). Ensuite, les mails
 // (reçus et envoyés) y sont copiés : l'historique reste consultable même quand
-// l'application « oublie » les vieux mails traités.
+// l'application « oublie » les vieux mails.
 const crypto = require('crypto');
 
 const TEXT_LIMIT = 20000;
@@ -23,7 +23,9 @@ function snapshot(m, dir) {
     text: String(m.text || m.snippet || '').slice(0, TEXT_LIMIT),
     rich: m.rich && m.rich.length < TEXT_LIMIT * 2 ? m.rich : '',
     attachments: m.attachments || [],
-    ...(m.attKey ? { attKey: m.attKey, attMeta: m.attMeta } : {}),
+    ...(m.attMeta?.length ? { attMeta: m.attMeta } : {}), // nom, taille et type seulement
+    ...(m.htmlKey ? { htmlKey: m.htmlKey } : {}),
+    ...(m.light ? { partial: true } : {}), // contenu relu ensuite sur le serveur (MailService.fillEntries)
     source: 'auto',
     addedAt: new Date().toISOString(),
   };
@@ -127,10 +129,31 @@ class Clients {
     return c;
   }
 
+  // Dossier épinglé : affiché au-dessus de la liste des clients (pour toute l'équipe).
+  setPinned(id, pinned) {
+    const c = this.get(id);
+    if (!c) throw new Error('Dossier introuvable.');
+    c.pinned = !!pinned;
+    c.updatedAt = new Date().toISOString();
+    this.store.save();
+    return c.pinned;
+  }
+
+  // « Garder 1 an de plus » : le dossier n'est plus proposé à la suppression avant cette date.
+  keep(id, until) {
+    const c = this.get(id);
+    if (!c) return false;
+    c.keepUntil = until;
+    c.updatedAt = new Date().toISOString();
+    this.store.save();
+    return true;
+  }
+
   remove(id) {
     const c = this.get(id);
     if (!c) return false;
     this.store.data.clients = this.list.filter((x) => x.id !== id);
+    this.store.onDelete?.('clients', id);
     this.store.save();
     return true;
   }
@@ -186,7 +209,7 @@ class Clients {
       id: crypto.randomUUID(), ref: d.messageId, mailId: null, dir: 'out', date: new Date().toISOString(),
       from: '', to: [d.to, d.cc].filter(Boolean).join(', '), subject: d.subject || '(sans objet)',
       text: String(d.text || '').slice(0, TEXT_LIMIT), rich: d.rich || '', attachments: (d.attMeta || []).map((a) => a.name),
-      ...(d.attKey ? { attKey: d.attKey, attMeta: d.attMeta } : {}), source: 'app', addedBy: d.by || '', addedAt: new Date().toISOString(),
+      ...(d.attMeta?.length ? { attMeta: d.attMeta } : {}), source: 'app', addedBy: d.by || '', addedAt: new Date().toISOString(),
     };
     (c.entries ||= []).push(entry);
     c.updatedAt = entry.date;

@@ -124,6 +124,14 @@
     const end = width();
     if (!(end > before)) throw new Error('la barre ne progresse pas');
     if (!(mid > before && mid < end)) throw new Error(`la barre saute au lieu de glisser (${Math.round(before)} → ${Math.round(mid)} → ${Math.round(end)} px)`);
+    // Étapes numérotées 1, 2, 3… ; une étape faite affiche une coche à la place de son numéro.
+    const nums = App.$$('#view .cl-item:not(.on) .cl-num').map((x) => x.textContent.trim());
+    if (!nums.length || !nums.every((n) => /^\d+$/.test(n))) throw new Error('les étapes ne sont pas numérotées');
+    if (!App.$('#view .cl-item.on .cl-num svg')) throw new Error('une étape faite n’affiche pas de coche');
+    const card = App.$('#view .cl-wrap').getBoundingClientRect(), view = App.$('#view').getBoundingClientRect();
+    if (Math.abs((card.left - view.left) - (view.right - card.right)) > 40) throw new Error('la checklist n’est pas centrée');
+    console.log('SHOT checklist-design');
+    await wait(400);
     const again = App.$$('#view [data-i]').find((x) => x.dataset.i === cb.dataset.i);
     again.checked = false;
     again.dispatchEvent(new Event('change', { bubbles: true }));
@@ -131,7 +139,7 @@
   }]);
 
   App.register('checklists', {
-    title: 'Checklists', icon: 'list-checks',
+    title: 'Checklists', icon: 'list-checks', heading: true,
     async render(el) {
       const lists = await App.db.list('checklists');
       state.date = state.date || App.today();
@@ -141,6 +149,7 @@
       const done = c ? c.items.filter((_, i) => run.checked[i]).length : 0;
       const pct = c && c.items.length ? Math.round((done / c.items.length) * 100) : 0;
 
+      el.classList.add('cl-page'); // la checklist est centrée verticalement dans la page
       el.innerHTML = `
         <div class="toolbar">
           <div class="tabs" style="margin:0;border:0">${lists.map((x) => `<button class="tab ${x.id === state.selected ? 'active' : ''}" data-sel="${x.id}">${esc(x.name)}</button>`).join('')}</div>
@@ -158,12 +167,18 @@
                 <button class="btn btn-sm btn-danger" data-del>Supprimer</button>
               </div>
             </div>
-            <div class="row" style="margin-bottom:10px"><div class="progress cl-progress ${pct === 100 ? 'full' : ''}" style="flex:1"><div data-bar style="width:${state.shown ?? 0}%"></div></div><b>${done}/${c.items.length}</b></div>
+            <div class="cl-prog-row"><div class="progress cl-progress ${pct === 100 ? 'full' : ''}"><div data-bar style="width:${state.shown ?? 0}%"></div></div><b class="cl-count">${done}/${c.items.length}</b></div>
+            <ol class="cl-items">
             ${c.items.map((it, i) => {
               const ck = run.checked[i];
-              return `<label class="check ${ck ? 'on' : ''}"><input type="checkbox" data-i="${i}" ${ck ? 'checked' : ''}><span style="flex:1">${esc(it)}</span>${ck ? `<span class="small muted">${esc(ck.by || '')} · ${App.fmtTime(ck.at)}</span>` : ''}</label>`;
+              // Numéro de l'étape (1, 2, 3…) ; une fois faite, il devient une coche.
+              return `<li><label class="cl-item ${ck ? 'on' : ''}"><input type="checkbox" class="cl-cb" data-i="${i}" ${ck ? 'checked' : ''}>
+                <span class="cl-num">${ck ? App.icon('check') : i + 1}</span>
+                <span class="cl-text">${esc(it)}</span>
+                ${ck ? `<span class="cl-by">${esc(ck.by || '')} · ${App.fmtTime(ck.at)}</span>` : ''}</label></li>`;
             }).join('')}
-            ${pct === 100 ? '<div class="pill st-done" style="margin-top:12px">' + App.icon('check') + ' Checklist terminée</div>' : ''}
+            </ol>
+            ${pct === 100 ? `<div class="cl-done">${App.icon('circle-check')} Checklist terminée</div>` : ''}
           </div>
         </div>` : '<div class="empty card">Aucune checklist. Créez-en une.</div>'}`;
 

@@ -1,6 +1,8 @@
 // Mises à jour automatiques depuis les « Releases » GitHub (electron-updater).
 // La nouvelle version est téléchargée en arrière-plan ; l'installation se fait
 // quand l'utilisateur clique sur « Installer et redémarrer » (ou à la fermeture de l'app).
+const fs = require('fs');
+const path = require('path');
 const { app } = require('electron');
 
 const CHECK_EVERY_MS = 15 * 60 * 1000; // toutes les 15 minutes
@@ -9,6 +11,25 @@ function normalizeNotes(notes) {
   if (!notes) return '';
   if (Array.isArray(notes)) return notes.map((n) => `<h3>Version ${n.version}</h3>${n.note || ''}`).join('');
   return String(notes);
+}
+
+// Notes de la version installée : release-notes.md est embarqué dans l'application (lisible sans internet).
+// Conversion simple du Markdown utilisé dans ce fichier : titres, listes, gras et paragraphes.
+function installedNotes() {
+  let md = '';
+  try { md = fs.readFileSync(path.join(__dirname, '..', 'release-notes.md'), 'utf8'); } catch (_) { return ''; }
+  const inline = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+  let html = '';
+  let inList = false;
+  for (const line of md.split(/\r?\n/)) {
+    const item = line.match(/^\s*[-*]\s+(.*)/);
+    if (!!item !== inList && (item || line.trim())) { html += item ? '<ul>' : '</ul>'; inList = !!item; }
+    const title = line.match(/^#{1,4}\s+(.*)/);
+    if (item) html += `<li>${inline(item[1])}</li>`;
+    else if (title) html += `<h3>${inline(title[1])}</h3>`;
+    else if (line.trim()) html += `<p>${inline(line.trim())}</p>`;
+  }
+  return html + (inList ? '</ul>' : '');
 }
 
 function createUpdater({ emit, store }) {
@@ -65,4 +86,4 @@ function createUpdater({ emit, store }) {
   };
 }
 
-module.exports = { createUpdater };
+module.exports = { createUpdater, installedNotes };

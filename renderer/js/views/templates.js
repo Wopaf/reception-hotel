@@ -131,11 +131,10 @@
         ${Object.keys(groups).sort().map((g) => `
           <h3 class="muted" style="margin:18px 0 8px">${esc(g)}</h3>
           <div class="grid grid-3">${groups[g].map((t) => `
-            <div class="card" data-id="${t.id}" style="display:flex;flex-direction:column">
+            <div class="card tpl-card" data-id="${t.id}" title="Cliquer pour modifier le modèle">
               <div class="card-head"><h3>${esc(t.name)}</h3>
-                <div class="nowrap"><button class="icon-btn" data-edit title="Modifier">${App.icon('pencil')}</button><button class="icon-btn" data-del title="Supprimer">${App.icon('trash-2')}</button></div></div>
+                <button class="icon-btn" data-del title="Supprimer">${App.icon('trash-2')}</button></div>
               <div class="small muted tpl-preview ${t.html ? '' : 'pre'}">${t.html ? App.safeRichHtml(t.html) : esc(t.body)}</div>
-              <div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-use>Utiliser</button><button class="btn btn-sm" data-copy>Copier tel quel</button></div>
             </div>`).join('')}</div>`).join('') || '<div class="empty card">Aucun modèle.</div>'}`;
 
       el.querySelector('[data-q]').addEventListener('input', App.debounce((e) => { state.q = e.target.value; App.refresh(); }, 300));
@@ -145,18 +144,31 @@
         const card = e.target.closest('[data-id]');
         if (!card) return;
         const t = all.find((x) => x.id === card.dataset.id);
-        if (e.target.closest('[data-use]')) App.useTemplate({}, t.id);
-        else if (e.target.closest('[data-copy]')) App.copy(t.body);
-        else if (e.target.closest('[data-edit]')) editTemplate(t);
-        else if (e.target.closest('[data-del]')) {
+        if (e.target.closest('[data-del]')) {
           if (await App.confirm(`Supprimer le modèle « ${t.name} » ?`)) { await App.db.remove('templates', t.id); App.refresh(); }
-        }
+        } else if (!e.target.closest('a, button')) editTemplate(t); // clic sur la carte : modifier le modèle
       });
     },
   });
 
   // Test automatique : un modèle écrit avec du gras garde sa mise en forme, à l'enregistrement et dans un mail.
   App.extraSelftests = App.extraSelftests || [];
+  // Test automatique : un clic sur la carte d'un modèle ouvre sa modification ; plus de boutons « Utiliser » / « Copier ».
+  App.extraSelftests.push(['carte de modèle cliquable', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.go('templates');
+    await wait(200);
+    if (App.$('#view [data-use], #view [data-copy], #view [data-edit]')) throw new Error('les boutons Utiliser / Copier / Modifier sont encore affichés');
+    const card = App.$('#view .tpl-card');
+    if (!card) throw new Error('aucune carte de modèle');
+    card.querySelector('.tpl-preview').click();
+    await wait(300);
+    const m = App.$('.tpl-modal');
+    if (!m) throw new Error('le clic sur la carte n’ouvre pas la modification');
+    m.querySelector('[data-close]').click();
+    await wait(200);
+  }]);
+
   App.extraSelftests.push(['modèle mis en forme', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await App.go('templates');

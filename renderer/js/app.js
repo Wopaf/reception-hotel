@@ -5,8 +5,7 @@
   App.nav = [
     { group: 'Accueil', items: ['dashboard'] },
     { group: 'Communication', items: ['mails', 'clients'] },
-    { group: 'Organisation', items: ['handover', 'reminders', 'checklists', 'cash'] },
-    { group: 'Registres', items: ['lostFound', 'maintenance'] },
+    { group: 'Organisation', items: ['handover', 'reminders', 'checklists', 'cash', 'lostFound', 'maintenance'] },
   ];
 
   // ---------- « À la réception » : carte + menu déroulant personnalisé ----------
@@ -30,6 +29,7 @@
         </button>`).join('') : '<div class="who-menu-empty">Aucun membre dans l’équipe pour l’instant.</div>'}
       <div class="who-sep"></div>
       <button type="button" class="who-opt muted-opt" data-manage>${App.icon('users')}<span class="grow">Gérer l’équipe…</span></button>
+      ${me && (App.settings.pinNames || []).includes(me) ? `<button type="button" class="who-opt muted-opt" data-lock>${App.icon('lock')}<span class="grow">Verrouiller</span></button>` : ''}
       ${me ? `<button type="button" class="who-opt muted-opt who-logout" data-logout>${App.icon('log-out')}<span class="grow">Se déconnecter</span></button>` : ''}`;
   };
 
@@ -176,12 +176,14 @@
       setTimeout(() => el.querySelector('[data-login-name]')?.focus(), 50); // pas de focus automatique sur une carte : toutes identiques
     };
     const enter = async (name) => {
+      if (!(await App.authUser(name))) return; // code PIN, puis consignes à lire la première fois
       await App.saveSettings({ currentUser: name, lastUser: name });
-      el.classList.add('leaving');
-      setTimeout(() => el.remove(), 260);
+      // (l'écran a pu être redessiné entre-temps par une modification de l'équipe venue d'un autre PC)
+      App.$$('#login').forEach((x) => { x.classList.add('leaving'); setTimeout(() => x.remove(), 260); });
       App.renderWho();
       App.renderToolbar?.();
       App.updateHandoverBadge();
+      App.userChanged?.();
       await App.go('dashboard');
       App.toast(`Bonjour ${name}`, 'ok');
       setTimeout(() => App.showShiftSummary?.(), 400);
@@ -206,9 +208,12 @@
   });
   // Déconnexion : les outils ouverts (notes…) se ferment, retour à l'écran de choix.
   App.logout = async () => {
+    App.closeViewer();
+    App.call('preview:close').catch(() => {}); // pièces jointes affichées
     App.closeAllTools?.();
     await App.saveSettings({ currentUser: '' });
     App.renderWho();
+    App.userChanged?.();
     return App.showLogin();
   };
   App.extraSelftests.push(['écran de connexion', async () => {
@@ -256,12 +261,14 @@
     const choose = async (name) => {
       close();
       if (name === App.me()) return;
+      if (name && !(await App.authUser(name))) return;
       // Changement d'utilisateur : les outils ouverts (notes…) se ferment et on repart du tableau de bord, en une fois.
       App.closeAllTools?.();
       await App.saveSettings({ currentUser: name });
       App.renderWho();
       App.renderToolbar?.();
       App.updateHandoverBadge();
+      App.userChanged?.();
       await App.go('dashboard');
       if (name) App.toast(`Bonjour ${name}`, 'ok');
       // Prise de poste : résumé des notes de passation pas encore lues.
@@ -272,6 +279,7 @@
     card.addEventListener('keydown', (e) => { if (e.key === 'ArrowDown') { e.preventDefault(); open(true); } });
     menu.addEventListener('click', (e) => {
       if (e.target.closest('[data-manage]')) { close(); return App.openSettings('team'); }
+      if (e.target.closest('[data-lock]')) { close(); return App.lock(); }
       if (e.target.closest('[data-logout]')) { close(); return App.logout(); }
       const opt = e.target.closest('[data-who]');
       if (opt) choose(opt.dataset.who);
@@ -362,7 +370,11 @@
         onCloudChanged(payload?.cols || []);
         break;
       case 'cloud:status':
+        App.setCloudWritable(payload?.writable !== false);
         if (App.current === 'settings' && App.$('#view [data-cloud-card]')) App.refreshIf('settings');
+        break;
+      case 'app:lock':
+        App.lock();
         break;
       case 'sound:play':
         App.beep();
@@ -409,7 +421,7 @@
 
   // Données modifiées sur un autre PC : on recharge ce qui est concerné, sans déranger quelqu'un qui est en train d'écrire.
   const VIEW_COLS = {
-    dashboard: ['handover', 'faq', 'contacts', 'mailstate', 'settings', 'reminders'], mails: ['mailstate', 'categories', 'settings'],
+    dashboard: ['handover', 'lostFound', 'clients', 'faq', 'contacts', 'mailstate', 'settings', 'reminders'], mails: ['mailstate', 'categories', 'settings'],
     clients: ['clients'], handover: ['handover'], reminders: ['reminders'], checklists: ['checklists', 'checklistRuns'], cash: ['cashCounts', 'settings'],
     lostFound: ['lostFound'], maintenance: ['maintenance'], contacts: ['contacts'], templates: ['templates'], settings: ['settings', 'banner', 'categories'], categories: ['categories'],
   };
@@ -441,11 +453,15 @@
     for (const fn of App.registerBadges || []) await fn();
   }
 
+  // Fond uni du démarrage (index.html) : évite de voir l'application avant l'écran de connexion.
+  const uncover = () => App.$('#boot-cover')?.remove();
+
   async function init() {
     await App.loadSettings();
     App.hydrateIcons();
     App.renderNav();
     App.renderToolbar(); // outils (calculatrice, calendrier) en bas du menu
+    App.setCloudWritable(await App.call('cloud:writable').catch(() => true));
     App.call('net:status').then(App.setOnline).catch(() => {}); // connexion internet au démarrage
     App.renderWho();
     initWho();
@@ -460,7 +476,8 @@
       const cs = await App.call('cloud:status').catch(() => ({ configured: true }));
       if (!cs.configured && !cs.skipped) await App.showCloudSetup();
       App.showLogin();
-    }
+      setTimeout(uncover, 400); // une fois l'écran de connexion complètement apparu
+    } else uncover();
     await updateAllBadges();
     await App.initUpdates();
   }
@@ -472,6 +489,7 @@
     return selftest(only);
   };
   const ready = init().catch((err) => {
+    uncover(); // sinon le message d'erreur resterait caché
     App.$('#view').innerHTML = `<div class="card"><h2>Erreur au démarrage</h2><pre>${esc(err.stack || err.message)}</pre></div>`;
     throw err;
   });

@@ -94,6 +94,14 @@ class MailHtmlStore {
     try { return fs.readFileSync(this.file(key), 'utf8'); } catch (_) { return null; }
   }
 
+  // Retire les images jointes intégrées à la page (données « data: »).
+  dropImages(keys) {
+    for (const key of new Set(keys.filter(Boolean))) {
+      const h = this.load(key);
+      if (h && /="data:image\//.test(h)) try { fs.writeFileSync(this.file(key), h.replace(/\s[a-z:]+="data:image\/[^"]*"/gi, ''), 'utf8'); } catch (_) { /* au prochain affichage, rien de grave */ }
+    }
+  }
+
   remove(key) {
     if (!key) return;
     try { fs.unlinkSync(this.file(key)); } catch (_) { /* déjà absent */ }

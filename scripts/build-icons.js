@@ -15,7 +15,8 @@ const NAMES = [
   'folder-open', 'folder-plus', 'minus', 'inbox', 'mail-plus', 'chevron-right', 'history', 'sticky-note', 'keyboard', 'star', 'type', 'file', 'file-image', 'file-spreadsheet', 'file-archive', 'file-audio', 'file-video', 'log-out', 'upload', 'volume-2', 'corner-down-right', 'bell-ring', 'cloud', 'cloud-off', 'external-link', 'chevron-left', 'calendar-days', 'shield-alert', 'archive-restore', 'search',
   'bold', 'italic', 'underline', 'strikethrough', 'list', 'list-ordered', 'indent-decrease', 'indent-increase', 'link', 'remove-formatting', 'undo-2', 'redo-2', 'image',
   'scissors', 'clipboard-paste', 'text-select', 'book-plus', 'image-down', 'grip-vertical', 'app-window', 'folder', 'wifi-off', 'file-down',
-  'shirt', 'footprints', 'smartphone', 'plug-zap', 'laptop', 'tablet', 'headphones', 'glasses', 'key', 'wallet', 'credit-card', 'briefcase', 'gem', 'watch', 'book', 'id-card', 'umbrella', 'toy-brick', 'pill', 'spray-can', 'camera', 'glass-water', 'backpack', 'shopping-bag', 'gamepad-2', 'cable', 'pen-line', 'undo-2',
+  'zoom-in', 'zoom-out', 'move-horizontal', 'shirt', 'footprints', 'smartphone', 'plug-zap', 'laptop', 'tablet', 'headphones', 'glasses', 'key', 'wallet', 'credit-card', 'briefcase', 'gem', 'watch', 'book', 'id-card', 'umbrella', 'toy-brick', 'pill', 'spray-can', 'camera', 'glass-water', 'backpack', 'shopping-bag', 'gamepad-2', 'cable', 'pen-line', 'undo-2', 'pin', 'pin-off', 'funnel-x', 'lock', 'shield-check',
+  'user-check', 'baseline', 'highlighter', 'text-align-start', 'text-align-center', 'text-align-end', 'text-align-justify', 'text-quote', 'separator-horizontal', 'unlink',
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', 'lucide-static', 'icons');

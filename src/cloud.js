@@ -1,31 +1,34 @@
-// Synchronisation entre plusieurs PC via Firebase (Realtime Database), pensée pour rester dans le plan gratuit :
-//  - les données restent enregistrées sur chaque PC (l'application marche hors connexion) ;
-//  - seules les modifications sont envoyées (comparaison avec ce qui a déjà été envoyé), regroupées toutes les 1,5 s ;
-//  - au démarrage, seuls les éléments modifiés depuis la dernière fois sont téléchargés (champ « u » = date du serveur) ;
-//  - le contenu des mails, leurs pièces jointes et leur version HTML ne vont PAS dans Firebase : chaque PC les relève
-//    lui-même sur la boîte mail. Seul le suivi des mails est partagé (statut, pris en charge par, note, rangement…).
-//  - chaque élément est stocké sous forme de texte JSON (« d ») : aucun souci de caractères interdits ni de tableaux.
+// Partage entre plusieurs PC via Firebase (Realtime Database), pensé pour rester dans le plan gratuit.
+// Firebase est la RÉFÉRENCE des données partagées ; chaque PC en garde une copie de lecture :
+//  - passation, checklists, objets trouvés, maintenance, dossiers, modèles, catégories… : modifiables seulement en ligne
+//    (hors connexion, la dernière copie reste consultable) ;
+//  - caisse : utilisable hors connexion, l'historique part dans Firebase dès que la connexion revient ;
+//  - suivi des mails (statut, pris en charge par, note, rangement) : partagé ; les mails sont relevés par chaque PC.
+//    Attention : le texte des mails rangés dans un dossier client fait partie du dossier, donc de Firebase ;
+//  - équipe (membres, couleurs, thèmes) : partagée. Rappels, raccourcis et tous les autres réglages : propres à chaque PC.
+// Une suppression n'est JAMAIS déduite de l'absence d'un élément : seules celles demandées par quelqu'un sont envoyées
+// (markDeleted). Un PC qui a perdu ses données les retélécharge.
+// Seules les modifications circulent (champ « u » = date du serveur) ; chaque élément est stocké en texte JSON (« d »).
 const fs = require('fs');
 const path = require('path');
 
 const ROOT = 'rh'; // dossier de l'application dans la base
 // Collections partagées entre les PC.
-const SYNCED = ['handover', 'reminders', 'lostFound', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'templates', 'contacts', 'categories', 'clients'];
-// Champs propres à chaque PC (jamais envoyés) : un rappel sonne sur chaque poste.
-const LOCAL_FIELDS = { reminders: ['firedKey', 'lastFiredAt'] };
+const SYNCED = ['handover', 'lostFound', 'maintenance', 'checklists', 'checklistRuns', 'cashCounts', 'faq', 'templates', 'contacts', 'categories', 'clients'];
+// Modifiables seulement quand Firebase est joignable (la caisse, elle, fonctionne aussi hors connexion).
+const ONLINE_ONLY = SYNCED.filter((c) => c !== 'cashCounts');
+const OFFLINE_MSG = 'Sans internet, vous ne pouvez pas créer ou modifier : les données sont seulement consultables.';
+// Anciennes versions de l'application : elles devinaient les suppressions. Au-delà de ce nombre d'un coup, on les refuse.
+const MAX_OLD_DELETES = 10;
 // Collections dont l'ordre compte (les catégories : la première qui correspond l'emporte) : la position est partagée aussi.
 const ORDERED = ['categories'];
 const byPos = (a, b) => (a.pos ?? Infinity) - (b.pos ?? Infinity);
-// Réglages partagés (les autres — utilisateur en cours, zoom, son, menu compact, position des outils, raccourcis du menu —
-// restent propres au PC : les raccourcis pointent vers des applications et dossiers de cet ordinateur).
-const SHARED_SETTINGS = ['hotelName', 'cashFloat', 'staff', 'staffColors', 'staffThemes', 'signature', 'spamSenders',
-  'syncIntervalMin', 'daysBack', 'retentionDays', 'toolNotes', 'mailBanner', 'mailHeader', 'signatureHtml', 'accounts'];
-// Boîtes mail : les mots de passe (chiffrés avec la session Windows de chaque PC) et l'état de relève restent sur chaque PC.
-const ACCOUNT_LOCAL = ['passwordEnc', 'refreshTokenEnc', 'lastSync', 'lastError'];
+// Réglages partagés : l'équipe uniquement. Tous les autres restent propres au PC.
+// (staffPins : empreintes des codes PIN ; privacyReads : qui a lu les consignes ; privacyContact : personne à prévenir)
+const SHARED_SETTINGS = ['staff', 'staffColors', 'staffThemes', 'staffRenames', 'staffPins', 'privacyReads', 'privacyContact', 'mailSections'];
 // Suivi d'un mail, partagé entre les PC.
-const MAIL_FIELDS = ['status', 'assignee', 'note', 'categoryId', 'manual', 'matched', 'replied', 'box', 'movedAt', 'serverFolder', 'serverUid', 'serverUidValidity'];
-const MAX_FILE = 700 * 1024; // images des mails : partagées si elles font moins de 700 Ko
-const FILES = { banner: 'footer', header: 'header' }; // nom dans la base → type d'image
+// « status » n'est plus affiché : gardé seulement pour les PC pas encore mis à jour.
+const MAIL_FIELDS = ['status', 'assignee', 'note', 'categoryId', 'section', 'manual', 'matched', 'replied', 'box', 'movedAt', 'serverFolder', 'serverUid', 'serverUidValidity'];
 // Éléments de départ identiques sur chaque PC : clé qui repère un doublon.
 const norm = (s) => String(s || '').trim().toLowerCase();
 const DEDUPE = {
@@ -39,7 +42,6 @@ const older = (a, b) => String(a.createdAt || '').localeCompare(String(b.created
 
 const enc = (id) => encodeURIComponent(String(id)).replace(/\./g, '%2E');
 const dec = (k) => decodeURIComponent(k);
-const omit = (o, keys) => { const r = { ...o }; for (const k of keys) delete r[k]; return r; };
 const pick = (o, keys) => { const r = {}; for (const k of keys) if (o[k] !== undefined) r[k] = o[k]; return r; };
 
 // ---------- Accès à Firebase (remplaçable par une base en mémoire pour les tests) ----------
@@ -69,8 +71,6 @@ function firebaseBackend(config) {
       const q = db.query(db.ref(database, `${ROOT}/c/${col}`), db.orderByChild('u'), db.startAt(since + 1));
       subs.push(db.onChildAdded(q, (s) => cb(s.key, s.val())), db.onChildChanged(q, (s) => cb(s.key, s.val())));
     },
-    async readFile(name) { const s = await db.get(db.ref(database, `${ROOT}/files/${name}`)); return s.val(); },
-    listenFile(name, cb) { subs.push(db.onValue(db.ref(database, `${ROOT}/files/${name}`), (s) => cb(s.val()))); },
     onConnection(cb) { subs.push(db.onValue(db.ref(database, '.info/connected'), (s) => cb(!!s.val()))); },
     async old(col, before, limit) {
       const q = db.query(db.ref(database, `${ROOT}/c/${col}`), db.orderByChild('u'), db.endAt(before), db.limitToFirst(limit));
@@ -101,8 +101,6 @@ function memoryBackend(shared) {
     async remove(p) { const parts = p.split('/'); const key = parts.pop(); delete node(parts.join('/'))[key]; },
     async read(col, since) { return Object.entries(node(`${ROOT}/c/${col}`)).filter(([, v]) => v.u > since).map(([key, val]) => ({ key, val })); },
     listen(col, since, cb) { shared.listeners.push({ path: `${ROOT}/c/${col}`, since, cb }); },
-    async readFile(name) { return node(`${ROOT}/files`)[name] || null; },
-    listenFile() {},
     onConnection(cb) { setTimeout(() => cb(true), 0); },
     async old() { return []; },
     async close() {},
@@ -110,12 +108,11 @@ function memoryBackend(shared) {
 }
 
 class Cloud {
-  constructor({ store, secrets, emit, dir, bannerPath, onRemote, backendFactory }) {
+  constructor({ store, secrets, emit, dir, onRemote, backendFactory }) {
     this.store = store;
     this.secrets = secrets;
     this.emit = emit;
     this.dir = dir;
-    this.bannerPath = bannerPath;
     this.onRemote = onRemote || (() => {});
     this.backendFactory = backendFactory || firebaseBackend;
     this.configFile = path.join(dir, 'cloud.json');
@@ -123,6 +120,9 @@ class Cloud {
     this.cfg = readJson(this.configFile);
     this.state = readJson(this.stateFile) || { pushed: {}, seen: {}, pending: {} };
     this.state.pushed ||= {}; this.state.seen ||= {}; this.state.pending ||= {};
+    this.state.deletes ||= {}; // suppressions demandées, pas encore confirmées par Firebase
+    if (store.recovered) this.state.full = true; // données locales perdues ou restaurées : tout relire depuis Firebase
+    this.oldDeletes = [];
     this.backend = null;
     this.live = false;
     this.online = false;
@@ -130,14 +130,16 @@ class Cloud {
     this.outTimer = null;
     this.inTimer = null;
     this.changedCols = new Set();
-    this.bannerSig = '';
     this.inflight = new Map(); // « col|id » → valeur précédente (envoi en cours, pas encore confirmé par Firebase)
   }
 
   get configured() { return !!(this.cfg && this.cfg.config && this.cfg.email); }
+  // Peut-on créer / modifier les données qui vivent dans Firebase ?
+  get writable() { return !this.configured || (this.live && this.online); }
+  assertWritable(col) { if (ONLINE_ONLY.includes(col) && !this.writable) throw new Error(OFFLINE_MSG); }
   status() {
     return {
-      configured: this.configured, skipped: !!this.store.data.settings.cloudSkipped, connected: this.live, online: this.online,
+      configured: this.configured, skipped: !!this.store.data.settings.cloudSkipped, connected: this.live, online: this.online, writable: this.writable,
       email: this.cfg?.email || '', projectId: this.cfg?.config?.projectId || '', error: this.error, lastSyncAt: this.state.lastSyncAt || '',
     };
   }
@@ -147,18 +149,14 @@ class Cloud {
     const d = this.store.data;
     const list = {};
     for (const col of SYNCED) {
-      const local = LOCAL_FIELDS[col] || [];
       list[col] = {
         deletable: true,
-        items: () => (d[col] || []).map((x, i) => {
-          const value = local.length ? omit(x, local) : x;
-          return { id: x.id, value: ORDERED.includes(col) ? { ...value, pos: i } : value };
-        }),
+        items: () => (d[col] || []).map((x, i) => ({ id: x.id, value: ORDERED.includes(col) ? { ...x, pos: i } : x })),
         apply: (id, value) => {
           const arr = d[col];
           const i = arr.findIndex((x) => x.id === id);
           if (value === null) { if (i >= 0) arr.splice(i, 1); return; }
-          if (i >= 0) arr[i] = { ...value, ...pick(arr[i], local) }; else arr.push(value);
+          if (i >= 0) arr[i] = value; else arr.push(value);
           if (ORDERED.includes(col)) { // range l'élément reçu à sa place, l'ordre actuel servant de référence pour les autres
             let j = 0;
             for (const x of arr) if (x.id === id) { if (typeof x.pos === 'number') x.pos -= 0.5; } else x.pos = j++;
@@ -169,32 +167,36 @@ class Cloud {
     }
     list.settings = {
       deletable: false,
-      items: () => SHARED_SETTINGS.filter((k) => d.settings[k] !== undefined).map((k) => ({
-        id: k, value: k === 'accounts' ? (d.settings.accounts || []).map((a) => omit(a, ACCOUNT_LOCAL)) : d.settings[k],
-      })),
+      items: () => SHARED_SETTINGS.filter((k) => d.settings[k] !== undefined).map((k) => ({ id: k, value: d.settings[k] })),
       apply: (id, value) => {
         if (value === null || !SHARED_SETTINGS.includes(id)) return;
-        if (id === 'accounts') {
-          const prev = new Map((d.settings.accounts || []).map((a) => [a.id, a]));
-          d.settings.accounts = (value || []).map((a) => ({ ...a, ...pick(prev.get(a.id) || {}, ACCOUNT_LOCAL) }));
-        } else d.settings[id] = value;
+        d.settings[id] = value;
       },
     };
     list.mailstate = {
       deletable: false,
       items: () => {
         const pushed = this.state.pushed.mailstate || {};
-        return (d.mails || []).filter((m) => pushed[m.id] || (m.status && m.status !== 'todo') || m.assignee || m.note || m.manual || m.replied || m.box)
-          .map((m) => ({ id: m.id, value: { ...pick(m, MAIL_FIELDS), date: m.date } }));
+        // Suivi reçu mais pas encore appliqué (mail tout juste relevé) : celui de Firebase l'emporte, on n'envoie rien.
+        const waiting = (m) => this.state.pending[this.mailKey(m.id)] || this.state.pending[m.id];
+        return (d.mails || []).filter((m) => !waiting(m)).filter((m) => pushed[this.mailKey(m.id)] || pushed[m.id] || (m.status && m.status !== 'todo') || m.assignee || m.note || m.manual || m.replied || m.box || m.section)
+          .map((m) => ({ id: this.mailKey(m.id), value: { ...pick(m, MAIL_FIELDS), date: m.date } }));
       },
       apply: (id, value) => {
         if (value === null) return;
-        const m = (d.mails || []).find((x) => x.id === id);
+        const m = (d.mails || []).find((x) => x.id === id || this.mailKey(x.id) === id);
         if (!m) { this.state.pending[id] = value; return; } // pas encore relevé sur ce PC : appliqué plus tard
         applyMail(m, value);
       },
     };
     return list;
+  }
+
+  // Les boîtes mail sont propres à chaque PC (leur identifiant interne aussi) : un mail partagé est donc repéré par
+  // l'adresse de la boîte. « idBoîte:uidValidity:uid » → « @adresse:uidValidity:uid ».
+  mailKey(id) {
+    const acc = (this.store.data.settings.accounts || []).find((a) => a.user && String(id).startsWith(a.id + ':'));
+    return acc ? `@${norm(acc.user)}${String(id).slice(acc.id.length)}` : id;
   }
 
   // Suivi reçu pour des mails pas encore relevés sur ce PC : appliqué dès qu'ils arrivent.
@@ -203,10 +205,11 @@ class Cloud {
     if (!ids.length) return 0;
     let n = 0;
     for (const m of this.store.data.mails || []) {
-      const v = this.state.pending[m.id];
+      const key = this.state.pending[this.mailKey(m.id)] ? this.mailKey(m.id) : m.id;
+      const v = this.state.pending[key];
       if (!v) continue;
       applyMail(m, v);
-      delete this.state.pending[m.id];
+      delete this.state.pending[key];
       n++;
     }
     if (n) { this.saveState(); this.store.save(); }
@@ -218,6 +221,7 @@ class Cloud {
     const c = normalizeConfig(config);
     if (!c.apiKey || !c.databaseURL) throw new Error('Configuration Firebase incomplète : il faut au moins « apiKey » et « databaseURL » (Realtime Database).');
     if (!email || !password) throw new Error('Indiquez l’adresse et le mot de passe du compte de l’hôtel.');
+    if (this.starting) await this.starting;
     await this.stop();
     const backend = this.backendFactory(c);
     try {
@@ -231,7 +235,7 @@ class Cloud {
     this.cfg = { config: c, email, passEnc: this.secrets.encrypt(password) };
     writeJson(this.configFile, this.cfg);
     // Nouvelle base : on repart de zéro pour la comparaison (tout est fusionné).
-    this.state = { pushed: {}, seen: {}, pending: {} };
+    this.state = { pushed: {}, seen: {}, pending: {}, deletes: {} };
     this.saveState();
     delete this.store.data.settings.cloudSkipped;
     await this.start();
@@ -239,34 +243,66 @@ class Cloud {
   }
 
   async disconnect() {
+    if (this.starting) await this.starting;
     await this.stop();
     try { fs.unlinkSync(this.configFile); } catch (_) { /* déjà absent */ }
     this.cfg = null;
-    this.state = { pushed: {}, seen: {}, pending: {} };
+    this.state = { pushed: {}, seen: {}, pending: {}, deletes: {} };
     this.saveState();
     this.emitStatus();
     return this.status();
   }
 
-  async start() {
-    if (!this.configured) return false;
+  start() {
+    if (!this.configured) return Promise.resolve(false);
+    this.starting ||= this.open().finally(() => { this.starting = null; });
+    return this.starting;
+  }
+
+  // Avant de se connecter : la copie locale correspond-elle à ce qui a été échangé ? Sinon (fichier perdu, abîmé, ancien),
+  // la collection est entièrement relue : Firebase est la référence. Rien n'est jamais supprimé à cause d'un manque local.
+  checkCopy(ads) {
+    for (const [col, ad] of Object.entries(ads)) {
+      const pushed = this.state.pushed[col] || {};
+      const local = new Map(ad.items().map((x) => [x.id, x.value]));
+      const gone = this.state.deletes[col] || {};
+      const lost = (ad.deletable || col === 'settings') && Object.keys(pushed).some((id) => !gone[id] && (!local.has(id) || JSON.stringify(local.get(id)) !== pushed[id]));
+      if (this.state.full || lost) { this.state.seen[col] = 0; this.state.pushed[col] = {}; }
+    }
+    this.state.full = false;
+    this.saveState();
+  }
+
+  async open() {
     await this.stop();
     this.error = '';
+    let backend;
     try {
-      const backend = this.backendFactory(this.cfg.config);
+      backend = this.backendFactory(this.cfg.config);
       await backend.signIn(this.cfg.email, this.secrets.decrypt(this.cfg.passEnc));
       this.backend = backend;
-      backend.onConnection((ok) => { this.online = ok; this.emitStatus(); if (ok) this.scheduleOut(200); });
+      backend.onConnection((ok) => { if (this.backend !== backend) return; this.online = ok; this.emitStatus(); if (ok) this.scheduleOut(200); });
       const ads = this.adapters();
-      // 1) Ce qui a changé ailleurs depuis la dernière fois.
+      this.checkCopy(ads);
+      // 1) Ce qui a changé ailleurs depuis la dernière fois (ou tout, si la copie locale n'est pas fiable).
+      const drop = [];
       for (const col of Object.keys(ads)) {
         const since = this.state.seen[col] || 0;
-        for (const { key, val } of await backend.read(col, since)) this.receive(col, key, val, ads);
+        const rows = (await backend.read(col, since)).sort((a, b) => a.val.u - b.val.u);
+        for (const { key, val } of rows) this.receive(col, key, val, ads, !since);
+        if (!since && DEDUPE[col] && rows.length) drop.push([col, rows]);
       }
-      await this.syncBannerIn();
       this.flushIn(true);
-      // Doublons déjà présents (PC connectés avant cette correction) : nettoyés, et la suppression part avec l'envoi ci-dessous.
-      if (this.dedupe()) {
+      let cleaned = this.dedupe();
+      // Éléments « de départ » jamais modifiés ici et absents de Firebase (ex. supprimés par l'équipe) : pas remis en ligne.
+      for (const [col, rows] of drop) {
+        const keep = new Set();
+        for (const { key, val } of rows) if (!val.x) { keep.add(dec(key)); try { keep.add('k:' + DEDUPE[col](JSON.parse(val.d))); } catch (_) { /* illisible */ } }
+        const arr = this.store.data[col];
+        const left = arr.filter((x) => x.updatedAt || keep.has(x.id) || keep.has('k:' + DEDUPE[col](x)));
+        if (left.length !== arr.length) { this.store.data[col] = left; cleaned++; }
+      }
+      if (cleaned) {
         this.applying = true;
         this.store.save();
         this.applying = false;
@@ -275,17 +311,23 @@ class Cloud {
       }
       // 2) Puis les modifications en direct.
       for (const col of Object.keys(ads)) backend.listen(col, this.state.seen[col] || 0, (key, val) => this.receive(col, key, val));
-      for (const name of Object.keys(FILES)) backend.listenFile(name, (v) => this.applyFile(name, v));
       this.live = true;
+      this.retries = 0;
       // 3) Ce qui a changé ici (ou tout, à la première connexion).
       this.syncOut();
       this.cleanup().catch(() => {});
-      this.dropUnshared().catch(() => {});
       this.emitStatus();
       return true;
     } catch (err) {
       this.error = humanCloudError(err);
       console.error('[Firebase]', err.message);
+      if (this.backend === backend) this.backend = null;
+      if (backend) await backend.close().catch(() => {});
+      // Pas de connexion au démarrage : nouvel essai tout seul (15 s, 30 s… jusqu'à 2 min), sauf mot de passe refusé.
+      if (!/^auth\/(invalid|wrong|user|operation|too-many)/.test(err.code || '')) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(() => this.start(), Math.min(120000, (this.retryBase || 15000) * 2 ** Math.min(this.retries = (this.retries || 0) + 1, 4) / 2));
+      }
       this.emitStatus();
       return false;
     }
@@ -293,18 +335,27 @@ class Cloud {
 
   async stop() {
     clearTimeout(this.outTimer);
+    clearTimeout(this.retryTimer);
     this.live = false;
+    this.online = false;
     if (this.backend) { const b = this.backend; this.backend = null; await b.close(); }
   }
 
   // ---------- Réception ----------
-  receive(col, key, val, ads = this.adapters()) {
+  // full : lecture complète de la collection (copie locale absente ou pas fiable).
+  receive(col, key, val, ads = this.adapters(), full = false) {
     if (!val) return;
     const id = dec(key);
     if (val.u > (this.state.seen[col] || 0)) this.state.seen[col] = val.u;
     const pushed = (this.state.pushed[col] ||= {});
     if (val.x) { // supprimé sur un autre PC
       if (!(id in pushed) && !ads[col].items().some((x) => x.id === id)) return;
+      if (!val.v && !full) { // suppression « devinée » par une ancienne version : vérifiée par paquet
+        this.oldDeletes.push([col, id]);
+        clearTimeout(this.oldTimer);
+        this.oldTimer = setTimeout(() => this.settleOldDeletes(), 1500);
+        return;
+      }
       delete pushed[id];
       ads[col].apply(id, null);
     } else {
@@ -312,11 +363,30 @@ class Cloud {
       pushed[id] = val.d;
       let value;
       try { value = JSON.parse(val.d); } catch (_) { return; }
+      if (this.state.deletes[col]?.[id]) return; // supprimé ici, l'envoi de la suppression est en cours
+      // Lecture complète : une modification faite ici et pas encore envoyée (plus récente) est gardée, puis envoyée.
+      if (full && SYNCED.includes(col)) {
+        const mine = (this.store.data[col] || []).find((x) => x.id === id);
+        if (mine && String(mine.updatedAt || '') > String(value.updatedAt || '')) return;
+      }
       ads[col].apply(id, value);
     }
     this.changedCols.add(col);
     clearTimeout(this.inTimer);
     this.inTimer = setTimeout(() => this.flushIn(), 250);
+  }
+
+  // Beaucoup de suppressions d'un coup venant d'une ancienne version = un PC qui a perdu ses données :
+  // on garde tout et on remet les éléments dans Firebase. Quelques-unes = de vraies suppressions.
+  settleOldDeletes() {
+    const list = this.oldDeletes.splice(0);
+    const ads = this.adapters();
+    const refuse = list.length > MAX_OLD_DELETES;
+    for (const [col, id] of list) {
+      delete this.state.pushed[col]?.[id];
+      if (!refuse) { ads[col].apply(id, null); this.changedCols.add(col); }
+    }
+    if (refuse) { console.error(`[Firebase] ${list.length} suppressions suspectes refusées`); this.saveState(); this.scheduleOut(300); } else this.flushIn();
   }
 
   flushIn(silent) {
@@ -352,7 +422,8 @@ class Cloud {
         if (!k) continue;
         const first = keep.get(k);
         if (!first) { keep.set(k, item); continue; }
-        if ((item.updatedAt || item.createdAt || '') > (first.updatedAt || first.createdAt || '')) {
+        // Un élément de départ jamais modifié (sans updatedAt) ne remplace jamais une version personnalisée.
+        if ((item.updatedAt || '') > (first.updatedAt || '')) {
           const fresh = { ...item, id: first.id, createdAt: first.createdAt };
           for (const f of Object.keys(first)) delete first[f];
           Object.assign(first, fresh);
@@ -362,6 +433,7 @@ class Cloud {
       const gone = Object.keys(remap);
       if (!gone.length) continue;
       d[col] = d[col].filter((x) => !(x.id in remap));
+      for (const id of gone) if (this.state.pushed[col]?.[id]) this.markDeleted(col, id);
       removed += gone.length;
       if (col === 'categories') for (const m of d.mails || []) if (m.categoryId in remap) m.categoryId = remap[m.categoryId];
       if (col === 'checklists') for (const r of d.checklistRuns || []) if (r.checklistId in remap) r.checklistId = remap[r.checklistId];
@@ -370,6 +442,14 @@ class Cloud {
   }
 
   // ---------- Envoi (seulement ce qui a changé) ----------
+  // Quelqu'un a supprimé cet élément : noté sur le disque jusqu'à ce que Firebase confirme.
+  markDeleted(col, id) {
+    if (!this.configured || !SYNCED.includes(col)) return;
+    (this.state.deletes[col] ||= {})[id] = 1;
+    delete this.state.pushed[col]?.[id];
+    this.saveState();
+  }
+
   scheduleOut(delay = 1500) {
     if (!this.live) return;
     clearTimeout(this.outTimer);
@@ -382,10 +462,8 @@ class Cloud {
     let sent = 0;
     for (const [col, ad] of Object.entries(ads)) {
       const pushed = (this.state.pushed[col] ||= {});
-      const present = new Set();
       for (const { id, value } of ad.items()) {
         if (!id) continue;
-        present.add(id);
         const json = JSON.stringify(value);
         if (pushed[id] === json) continue;
         const k = `${col}|${id}`;
@@ -393,78 +471,39 @@ class Cloud {
         pushed[id] = json;
         sent++;
         this.backend.write(`${ROOT}/c/${col}/${enc(id)}`, { d: json })
-          .then(() => { if (pushed[id] === json) this.inflight.delete(k); })
+          .then(() => { if (pushed[id] === json) this.inflight.delete(k); this.error = ''; this.saveState(); })
           .catch((err) => { if (pushed[id] === json) delete pushed[id]; this.inflight.delete(k); this.fail(err); });
       }
-      if (!ad.deletable) continue;
-      for (const id of Object.keys(pushed)) {
-        if (present.has(id)) continue;
-        delete pushed[id];
+    }
+    for (const [col, ids] of Object.entries(this.state.deletes)) {
+      for (const id of Object.keys(ids)) {
+        const k = `x|${col}|${id}`;
+        this.deleting ||= new Set();
+        if (this.deleting.has(k)) continue;
+        this.deleting.add(k);
         sent++;
-        this.backend.write(`${ROOT}/c/${col}/${enc(id)}`, { x: 1 }).catch((err) => this.fail(err)); // « supprimé » (marque légère)
+        // Marque légère « supprimé » ; v: 2 = suppression demandée par quelqu'un.
+        this.backend.write(`${ROOT}/c/${col}/${enc(id)}`, { x: 1, v: 2 })
+          .then(() => { delete ids[id]; this.saveState(); })
+          .catch((err) => this.fail(err))
+          .finally(() => this.deleting.delete(k));
       }
     }
-    this.syncBannerOut();
     if (sent) { this.state.lastSyncAt = new Date().toISOString(); this.saveState(); }
     return sent;
+  }
+
+  // À la fermeture : laisse quelques instants aux derniers envois.
+  get busy() { return this.live && this.online && (this.inflight.size > 0 || Object.values(this.state.deletes).some((x) => Object.keys(x).length)); }
+  async drain(ms = 3000) {
+    this.syncOut();
+    const end = Date.now() + ms;
+    while (this.busy && Date.now() < end) await new Promise((r) => setTimeout(r, 50));
   }
 
   fail(err) {
     this.error = humanCloudError(err);
     this.emitStatus();
-  }
-
-  // ---------- Images des mails : pied de page (« banner ») et en-tête (« header ») ----------
-  fileSig(name) {
-    try { const st = fs.statSync(this.bannerPath(FILES[name])); return `${st.size}-${st.mtimeMs}`; } catch (_) { return 'none'; }
-  }
-  syncBannerOut() {
-    if (!this.backend) return;
-    this.fileSigs ||= {};
-    this.state.files ||= {};
-    for (const name of Object.keys(FILES)) {
-      const sig = this.fileSig(name);
-      if (sig === this.fileSigs[name]) continue;
-      this.fileSigs[name] = sig;
-      let d = '';
-      if (sig !== 'none') {
-        const buf = fs.readFileSync(this.bannerPath(FILES[name]));
-        if (buf.length > MAX_FILE) continue;
-        d = buf.toString('base64');
-      }
-      if ((this.state.files[name] || '') === d) continue;
-      this.state.files[name] = d;
-      this.saveState();
-      this.backend.write(`${ROOT}/files/${name}`, { d }).catch((err) => this.fail(err));
-    }
-  }
-  async syncBannerIn() {
-    for (const name of Object.keys(FILES)) {
-      try { this.applyFile(name, await this.backend.readFile(name)); } catch (_) { /* pas d'image */ }
-    }
-  }
-  applyFile(name, v) {
-    this.state.files ||= {};
-    this.fileSigs ||= {};
-    if (!v || typeof v.d !== 'string' || v.d === (this.state.files[name] || '')) return;
-    this.state.files[name] = v.d;
-    const file = this.bannerPath(FILES[name]);
-    if (v.d) fs.writeFileSync(file, Buffer.from(v.d, 'base64'));
-    else { try { fs.unlinkSync(file); } catch (_) { /* absent */ } }
-    this.fileSigs[name] = this.fileSig(name);
-    this.saveState();
-    this.emit('cloud:changed', { cols: ['banner'] });
-  }
-
-  // Réglages qui ne sont plus partagés (ex. raccourcis du menu) : retirés de la base s'ils y avaient été envoyés.
-  async dropUnshared() {
-    const pushed = this.state.pushed.settings || {};
-    for (const key of Object.keys(pushed)) {
-      if (SHARED_SETTINGS.includes(key) || !this.backend) continue;
-      await this.backend.remove(`${ROOT}/c/settings/${enc(key)}`);
-      delete pushed[key];
-      this.saveState();
-    }
   }
 
   // Ménage (une fois par semaine au plus) : suivi des très vieux mails, que plus aucun PC n'affiche.
@@ -473,7 +512,7 @@ class Cloud {
     if (Date.now() - last < 7 * 86400000 || !this.backend) return;
     this.state.cleanedAt = new Date().toISOString();
     this.saveState();
-    const days = (this.store.data.settings.retentionDays || 120) + 60;
+    const days = Math.max(this.store.data.settings.retentionDays || 120, this.store.data.settings.daysBack || 30) + 60;
     for (const key of await this.backend.old('mailstate', Date.now() - days * 86400000, 300)) {
       await this.backend.remove(`${ROOT}/c/mailstate/${key}`);
       delete this.state.pushed.mailstate?.[dec(key)];
@@ -535,4 +574,4 @@ function humanCloudError(err) {
 function readJson(f) { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return null; } }
 function writeJson(f, v) { const tmp = f + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(v), 'utf8'); fs.renameSync(tmp, f); }
 
-module.exports = { Cloud, memoryBackend, normalizeConfig, SYNCED, SHARED_SETTINGS };
+module.exports = { Cloud, memoryBackend, normalizeConfig, SYNCED, ONLINE_ONLY, SHARED_SETTINGS, OFFLINE_MSG };

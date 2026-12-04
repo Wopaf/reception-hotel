@@ -321,6 +321,7 @@
   const newNoteId = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   function openNotes() {
     let notes = loadNotes();
+    let editor = null; // éditeur mis en forme (gras, italique, police, taille…), comme pour les mails
     if (!notes.length) notes = [{ id: newNoteId(), title: 'Note 1', text: '' }];
     let cur = notes[0].id;
     let timer = null;
@@ -329,19 +330,20 @@
     const note = () => notes.find((n) => n.id === cur) || notes[0];
     const drawTabs = (body) => {
       body.querySelector('[data-note-tabs]').innerHTML = notes.map((n) => `
-        <button type="button" class="note-tab ${n.id === cur ? 'on' : ''}" data-note="${esc(n.id)}" title="${esc(n.title)} — double-clic pour renommer">${esc(n.title || 'Sans titre')}</button>`).join('')
+        <button type="button" class="note-tab ${n.id === cur ? 'on' : ''}" data-note="${esc(n.id)}" title="${esc(n.title)} — double-clic pour renommer">${App.icon(n.id === cur ? 'folder-open' : 'folder')}<span>${esc(n.title || 'Sans titre')}</span></button>`).join('')
         + `<button type="button" class="note-tab note-add" data-note-add title="Nouvelle note">${App.icon('plus')}</button>`;
     };
     const draw = (body) => {
       drawTabs(body);
       const n = note();
       body.querySelector('[data-note-title]').value = n.title;
-      const ta = body.querySelector('[data-note-text]');
-      ta.value = n.text;
+      if (n.html) editor.setHtml(n.html); else editor.set(n.text || '');
+      const ed = body.querySelector('[data-note-text]');
+      if (!ed.textContent.trim() && !ed.querySelector('li, img')) ed.innerHTML = ''; // note vide : le texte d'aide s'affiche
       body.querySelector('[data-note-del]').hidden = notes.length < 2 && !n.text;
     };
     const w = App.floatWin({
-      id: 'notes', title: 'Notes', icon: 'sticky-note', width: 340, minWidth: 280, maxWidth: 640,
+      id: 'notes', title: 'Notes', icon: 'sticky-note', width: 720, minWidth: 620, maxWidth: 1100,
       html: `
         <div class="notes">
           <div class="note-tabs" data-note-tabs></div>
@@ -349,16 +351,17 @@
             <input type="text" class="note-title" data-note-title maxlength="60" placeholder="Nom de la note" title="Renommer la note">
             <button type="button" class="icon-btn" data-note-del title="Supprimer cette note">${App.icon('trash-2')}</button>
           </div>
-          <textarea class="note-text" data-note-text placeholder="Écrivez ici… (enregistré automatiquement)"></textarea>
+          <div class="note-rte">${App.editorToolbarHtml()}<div class="note-text" data-note-text data-placeholder="Écrivez ici… (enregistré automatiquement)"></div></div>
           <div class="note-foot small muted">${App.icon('user')} Notes de ${esc(App.me() || 'ce poste')}</div>
         </div>`,
       onOpen(body) {
+        editor = App.mountEditor(body.querySelector('[data-note-text]'), '', body.querySelector('[data-rte-bar]'), { vars: false });
         draw(body);
         body.addEventListener('click', async (e) => {
           const t = e.target.closest('[data-note]');
           if (t) { cur = t.dataset.note; draw(body); return; }
           if (e.target.closest('[data-note-add]')) {
-            const n = { id: newNoteId(), title: `Note ${notes.length + 1}`, text: '' };
+            const n = { id: newNoteId(), title: `Note ${notes.length + 1}`, text: '', html: '' };
             notes.push(n); cur = n.id; flush(); draw(body);
             const ti = body.querySelector('[data-note-title]'); ti.focus(); ti.select();
             return;
@@ -378,8 +381,9 @@
         });
         body.querySelector('[data-note-title]').addEventListener('input', (e) => { note().title = e.target.value; drawTabs(body); persist(); });
         body.querySelector('[data-note-title]').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); body.querySelector('[data-note-text]').focus(); } });
-        body.querySelector('[data-note-text]').addEventListener('input', (e) => {
-          note().text = e.target.value; note().at = new Date().toISOString();
+        body.querySelector('[data-note-text]').addEventListener('input', () => {
+          // Texte simple (recherche, confidentialité) et version mise en forme (affichage).
+          note().text = editor.get(); note().html = editor.html(); note().at = new Date().toISOString();
           body.querySelector('[data-note-del]').hidden = false; persist();
         });
       },
@@ -469,7 +473,13 @@
     await wait(150);
     let w = App.$('.fwin[data-fwin="notes"]');
     if (!w) throw new Error('la fenêtre Notes ne s’ouvre pas');
-    const type = (sel, v) => { const n = w.querySelector(sel); n.value = v; n.dispatchEvent(new Event('input', { bubbles: true })); };
+    const type = (sel, v) => {
+      const n = w.querySelector(sel);
+      if (n.isContentEditable) n.innerHTML = `<div>${v}</div>`; else n.value = v;
+      n.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    if (w.offsetWidth <= w.offsetHeight) throw new Error('la fenêtre Notes n’est pas en format paysage');
+    if (!w.querySelector('[data-rte-bar] [data-cmd="bold"]') || !w.querySelector('[data-rte-size]')) throw new Error('la barre de mise en forme manque dans les notes');
     type('[data-note-text]', 'Appeler le plombier');
     type('[data-note-title]', 'À faire');
     w.querySelector('[data-note-add]').click();
@@ -497,7 +507,7 @@
     App.$('#tool-bar [data-tool="notes"]').click();
     await wait(150);
     w = App.$('.fwin[data-fwin="notes"]');
-    if (w.querySelector('[data-note-text]').value !== 'Appeler le plombier') throw new Error('les notes ne reviennent pas à la réouverture');
+    if (w.querySelector('[data-note-text]').textContent !== 'Appeler le plombier') throw new Error('les notes ne reviennent pas à la réouverture');
     App.$('#tool-bar [data-tool="notes"]').click();
     await App.saveSettings({ toolNotes: backup || {} });
     // Les indispensables : recherche

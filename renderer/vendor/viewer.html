@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><style>
+  html, body { margin: 0; height: 100%; background: transparent; }
+  #scroll { height: 100%; overflow: auto; box-sizing: border-box; outline: none; }
+  #doc { width: max-content; min-width: 100%; min-height: 100%; justify-content: safe center; box-sizing: border-box; padding: 18px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  .page { background: #fff; box-shadow: 0 2px 12px rgba(0, 0, 0, .35); flex: none; position: relative; overflow: hidden; }
+  .page canvas, .page img { position: absolute; display: block; user-select: none; }
+  .page canvas { inset: 0; width: 100%; height: 100%; }
+  .page.image { background: transparent; }
+  pre { margin: 0; width: min(900px, calc(100vw - 80px)); box-sizing: border-box; padding: 28px 32px; background: #fff; color: #222; font: 14px/1.55 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+</style></head>
+<body><div id="scroll" tabindex="0"><div id="doc"></div></div><script type="module" src="apercu://lecteur/viewer.js"></script></body></html>

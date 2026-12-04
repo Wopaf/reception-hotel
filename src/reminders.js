@@ -27,4 +27,9 @@ function dueOccurrence(r, now = Date.now()) {
   return r.firedKey === occ.key ? null : occ;
 }
 
-module.exports = { dueOccurrence, dayKey };
+// Les rappels sont personnels : celui qui l'a créé (ou, pour un ancien rappel, la personne indiquée dans « Pour »).
+// Un ancien rappel sans personne reste visible par tous.
+const reminderOwner = (r) => r.by || r.who || '';
+const isMine = (r, user) => !reminderOwner(r) || reminderOwner(r) === user;
+
+module.exports = { dueOccurrence, dayKey, reminderOwner, isMine };

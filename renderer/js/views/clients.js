@@ -1,35 +1,95 @@
 /* Dossiers clients : un dossier par client, avec l'historique complet des échanges.
-   Même disposition que la page Mails : clients à gauche, mails du dossier au milieu, mail ouvert à droite. */
+   Clients à gauche et la conversation du dossier ; un mail ouvert cache la liste des clients : conversation à gauche, mail à droite. */
 (function () {
   const { esc } = App;
-  const state = { q: '', selected: null, entry: null };
+  const state = { q: '', selected: null, entry: null, reading: false };
 
   const initials = (name) => String(name || '?').split(/[\s.@_-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
   const sorted = (c) => [...(c.entries || [])].sort((a, b) => (a.date < b.date ? 1 : -1));
 
   // Ouvre un dossier précis (ex. depuis le menu « ⋯ » d'un mail).
-  App.openClient = (id) => { state.selected = id; state.entry = null; state.q = ''; return App.go('clients'); };
+  App.openClient = (id) => { state.selected = id; state.entry = null; state.reading = false; state.q = ''; return App.go('clients'); };
+
+  // ---------- Durée de conservation (Paramètres → Données) ----------
+  // Rien n'est supprimé tout seul : les dossiers sans échange depuis longtemps sont proposés, quelqu'un décide.
+  const lastOf = (c) => [c.lastAt, c.createdAt].filter(Boolean).sort().pop() || '';
+  const isDue = (c, now = new Date()) => {
+    if (!lastOf(c) || (c.keepUntil && new Date(c.keepUntil) > now)) return false;
+    const d = new Date(lastOf(c));
+    d.setMonth(d.getMonth() + (App.settings.clientMonths || 36));
+    return d <= now;
+  };
+  App.clientsToReview = (list) => list.filter((c) => isDue(c));
+  async function review(all) {
+    const done = await App.modal({
+      title: 'Dossiers clients à vérifier', cls: 'lf-review', submitLabel: 'Appliquer',
+      html: `<p class="small muted">Aucun échange depuis longtemps avec ces clients. Supprimer un dossier n’efface pas les mails de la boîte mail.</p>
+        ${App.clientsToReview(all).sort((a, b) => lastOf(a).localeCompare(lastOf(b))).map((c) => `<div class="lf-rev" data-rev="${esc(c.id)}">
+          ${App.avatarHtml(c.name, (c.emails || [])[0])}
+          <span class="lf-main"><span class="lf-name">${esc(c.name)}${c.pinned ? ' <span class="pill">Épinglé</span>' : ''}</span>
+            <span class="small muted">Dernier échange le ${esc(App.fmtDate(lastOf(c)))} · ${c.count} mail${c.count > 1 ? 's' : ''}</span>
+            ${c.notes ? `<span class="small">Note : ${esc(c.notes)}</span>` : ''}</span>
+          <select data-rev-do aria-label="Décision pour ${esc(c.name)}"><option value="">Décider plus tard</option><option value="del">Supprimer</option><option value="keep">Garder 1 an de plus</option></select>
+        </div>`).join('')}`,
+      async onSubmit(body) {
+        const picks = [...body.querySelectorAll('[data-rev]')].map((r) => ({ id: r.dataset.rev, act: r.querySelector('select').value })).filter((p) => p.act);
+        if (!picks.length) throw new Error('Choisissez une décision pour au moins un dossier.');
+        const n = picks.filter((p) => p.act === 'del').length;
+        if (n && !(await App.confirm(`Supprimer ${n} dossier${n > 1 ? 's' : ''} client${n > 1 ? 's' : ''}, sur tous les PC ? Cette action est définitive.`))) return false;
+        // Un mail a pu arriver, ou un collègue décider, pendant ce temps.
+        const fresh = new Map((await App.call('clients:list')).map((c) => [c.id, c]));
+        const year = new Date();
+        year.setFullYear(year.getFullYear() + 1);
+        let count = 0;
+        for (const p of picks) {
+          if (!fresh.has(p.id) || !isDue(fresh.get(p.id))) continue;
+          if (p.act === 'del') await App.call('clients:remove', p.id); else await App.call('clients:keep', p.id, year.toISOString());
+          count++;
+        }
+        return { count, skipped: picks.length - count };
+      },
+    });
+    if (!done) return;
+    App.toast(`${done.count} dossier${done.count > 1 ? 's' : ''} vérifié${done.count > 1 ? 's' : ''}${done.skipped ? ` · ${done.skipped} modifié${done.skipped > 1 ? 's' : ''} entre-temps, non touché${done.skipped > 1 ? 's' : ''}` : ''}`, 'ok');
+    App.refresh();
+  }
 
   // ---------- Colonne de gauche : les clients ----------
   function sideHtml(all) {
+    const due = App.clientsToReview(all).length;
     const items = all.filter((c) => App.match(state.q, c.name, ...(c.emails || []), c.notes));
     return `
       <button type="button" class="btn mbox-sync" data-new>${App.icon('folder-plus')} Nouveau dossier</button>
+      ${due ? `<button type="button" class="cl-due" data-cl-review title="Durée de conservation dépassée">${App.icon('history')}<span class="grow">${due} dossier${due > 1 ? 's' : ''} à vérifier</span></button>` : ''}
       <label class="mlist-search side-search">${App.icon('search')}<input type="search" placeholder="Rechercher un client" value="${esc(state.q)}" data-q></label>
-      <div class="mbox-group">Clients <span>${all.length}</span></div>
       <div data-clients>${clientsHtml(items)}</div>`;
   }
   function clientsHtml(items) {
     if (!items.length) return `<div class="side-empty">${state.q ? 'Aucun client ne correspond.' : 'Aucun dossier pour l’instant.<br>Créez-en un ici, ou depuis un mail avec le menu « ⋯ » → « Créer un dossier client ».'}</div>`;
-    return items.map((c) => `
+    // Dossiers épinglés au-dessus, puis tous les autres.
+    const group = (title, list, sep) => (list.length ? `<div class="mbox-group ${sep ? 'mbox-sep' : ''}">${title} <span>${list.length}</span></div>${list.map(rowHtml).join('')}` : '');
+    const pinned = items.filter((c) => c.pinned);
+    return group('Épinglés', pinned) + group('Clients', items.filter((c) => !c.pinned), pinned.length > 0);
+  }
+  function rowHtml(c) {
+    return `
       <div class="mbox-item client-row ${c.id === state.selected ? 'on' : ''}" data-id="${esc(c.id)}" title="${esc((c.emails || []).join(', '))}" role="button" tabindex="0">
         ${App.avatarHtml ? App.avatarHtml(c.name, (c.emails || [])[0], 'avatar-sm') : `<span class="client-avatar sm">${esc(initials(c.name))}</span>`}
         <span class="grow ellipsis">${esc(c.name)}</span>
         <button type="button" class="client-more" data-more title="Actions du dossier">${App.icon('ellipsis')}</button>
-      </div>`).join('');
+      </div>`;
   }
 
-  // ---------- Colonne du milieu : les mails du dossier ----------
+  // ---------- La conversation du dossier ----------
+  // Expéditeur d'un mail de la conversation : le client (reçu), ou la personne de la réception qui l'a écrit (envoyé).
+  // Vignette seulement pour les mails reçus : on voit d'un coup d'œil ce qui vient du client.
+  const senderName = (c, e) => (e.dir === 'in' ? String(e.from || c.name).replace(/\s*<.*>$/, '').replace(/"/g, '').trim() || c.name : e.addedBy || 'Réception');
+  const senderAvatar = (c, e) => {
+    if (e.dir !== 'in') return '';
+    const addr = e.dir === 'in' ? (String(e.from || '').match(/<([^>]+)>/) || [])[1] || (c.emails || [])[0] : '';
+    // Reçu : même vignette que le client dans la liste de gauche.
+    return App.avatarHtml(c.name, addr, 'avatar-sm bubble-avatar');
+  };
   function listHtml(c) {
     if (!c) return '<div class="empty">Choisissez un client à gauche pour voir l’historique de vos échanges.</div>';
     const entries = sorted(c);
@@ -37,6 +97,7 @@
     return `
       <div class="mlist-head">
         <div class="mlist-title">
+          <button type="button" class="btn conv-back" data-back title="Fermer le mail et revenir à la liste des dossiers">${App.icon('arrow-left')} Retour</button>
           <h2 class="ellipsis">${esc(c.name)}</h2>
         </div>
         <div class="small muted ellipsis">${esc((c.emails || []).join(', ') || 'Pas d’adresse mail')} · ${entries.length} mail${entries.length > 1 ? 's' : ''} (${nIn} reçu${nIn > 1 ? 's' : ''}, ${entries.length - nIn} envoyé${entries.length - nIn > 1 ? 's' : ''})</div>
@@ -45,16 +106,19 @@
       <div class="mail-list conv-list" data-list>
         ${entries.length ? [...entries].reverse().map((e) => `${e.note?.text ? `
           <div class="conv-note ${e.dir === 'in' ? 'in' : 'out'}" data-note-entry="${esc(e.id)}" title="Note interne, visible seulement par l'équipe">
-            <div class="grow"><div class="conv-note-text">${esc(e.note.text)}</div>
-              <div class="conv-note-meta">${e.note.by ? esc(e.note.by) + ' · ' : ''}${App.fmtShort(e.note.at)}</div></div>
+            <div class="grow"><div class="conv-note-text">${esc(e.note.text)}</div></div>
             <button type="button" class="icon-btn" data-note-edit title="Modifier la note">${App.icon('pencil')}</button>
             <button type="button" class="icon-btn" data-note-del title="Supprimer la note">${App.icon('trash-2')}</button>
-          </div>` : ''}
-          <div class="bubble ${e.dir === 'in' ? 'in' : 'out'} ${e.id === state.entry ? 'active' : ''}" data-entry="${esc(e.id)}">
-            <div class="bubble-subj ellipsis">${e.attachments?.length ? App.icon('paperclip') + ' ' : ''}${esc(e.subject)}</div>
-            <div class="bubble-text">${esc(String(e.text || '').replace(/\s+/g, ' ').slice(0, 160))}</div>
           </div>
-          <div class="bubble-meta ${e.dir === 'in' ? 'in' : 'out'}">${e.dir === 'in' ? esc((e.from || c.name).replace(/\s*<.*>$/, '')) : 'Réception'} · ${App.fmtShort(e.date)}${e.source === 'manual' ? ' · ajouté à la main' : ''}</div>`).join('') : `<div class="empty">Aucun mail dans ce dossier.<br><br><button class="btn" data-act="add">${App.icon('mail-plus')} Ajouter un mail</button></div>`}
+          <div class="conv-note-meta ${e.dir === 'in' ? 'in' : 'out'}">${e.note.by ? esc(e.note.by) + ' · ' : ''}${App.fmtShort(e.note.at)}</div>` : ''}
+          <div class="bubble ${e.dir === 'in' ? 'in' : 'out'} ${e.id === state.entry ? 'active' : ''}" data-entry="${esc(e.id)}">
+            ${senderAvatar(c, e)}
+            <div class="bubble-body">
+              <div class="bubble-subj ellipsis">${e.attachments?.length ? App.icon('paperclip') + ' ' : ''}${esc(e.subject)}</div>
+              <div class="bubble-text">${esc(String(e.text || '').replace(/\s+/g, ' ').slice(0, 160))}</div>
+            </div>
+          </div>
+          <div class="bubble-meta ${e.dir === 'in' ? 'in' : 'out'}">${esc(senderName(c, e))} · ${App.fmtShort(e.date)}${e.source === 'manual' ? ' · ajouté à la main' : ''}</div>`).join('') : `<div class="empty">Aucun mail dans ce dossier.<br><br><button class="btn" data-act="add">${App.icon('mail-plus')} Ajouter un mail</button></div>`}
       </div>
       <div class="conv-compose">
         ${(c.emails || []).length
@@ -72,24 +136,23 @@
   }
   const openTarget = (t) => (t.kind === 'sent' ? App.openSent(t.id) : App.openMail(t.id));
 
-  // ---------- Colonne de droite : le mail ouvert ----------
+  // ---------- Le mail ouvert, à droite de la conversation (la liste des clients est cachée) ----------
   function entryHtml(c, e) {
-    if (!c) return '<div class="empty">Aucun dossier ouvert.</div>';
-    if (!e) return '<div class="empty">Sélectionnez un mail pour voir son contenu.</div>';
+    if (!c || !e) return '';
     const isIn = e.dir === 'in';
     const d = new Date(e.date);
     const live = mailTarget(e);
     return `
+      <div class="mail-head mail-top"><h2>${esc(e.subject)}</h2>${isNaN(d) ? '' : `<span class="mail-date" title="${isIn ? 'Reçu' : 'Envoyé'} le ${esc(App.fmtDateTime(e.date))}">${App.icon('clock')} ${esc(d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${App.fmtTime(d)}</span>`}<button type="button" class="icon-btn" data-back data-close title="Fermer le mail">${App.icon('x')}</button></div>
       <div class="mail-scroll" data-scroll>
-        <div class="mail-head"><h2>${esc(e.subject)}</h2>${isNaN(d) ? '' : `<span class="mail-date" title="${isIn ? 'Reçu' : 'Envoyé'} le ${esc(App.fmtDateTime(e.date))}">${App.icon('clock')} ${esc(d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }))} · ${App.fmtTime(d)}</span>`}</div>
         <div class="meta">
           ${isIn ? `<span class="muted">De</span><span>${esc(e.from || c.name)}</span>` : `<span class="muted">À</span><span>${esc(e.to || c.name)}</span>`}
           <span class="muted">Sens</span><span>${isIn ? `${App.icon('inbox')} Reçu du client` : `${App.icon('send')} Envoyé au client`}</span>
           ${e.source === 'manual' ? `<span class="muted">Ajout</span><span>Ajouté à la main${e.addedBy ? ' par ' + esc(e.addedBy) : ''}</span>` : ''}
         </div>
-        ${App.attachmentsHtml('entry', e.id, e)}
         <div class="mail-body pre"${e.mailId || (e.ref && !String(e.ref).startsWith('manual:')) ? ` data-html-kind="entry" data-html-id="${esc(e.id)}"` : ''}>${App.mailBodyHtml(e)}</div>
       </div>
+      ${App.attachmentsBar('entry', e.id, e)}
       <div class="mail-actions">
         <div class="mact-row">
           ${live ? `<button type="button" class="btn" data-open-kind="${live.kind}" data-open-id="${esc(live.id)}">${App.icon('external-link')} Ouvrir dans Mails</button>` : ''}
@@ -136,6 +199,8 @@
     if (marie && !marie.classList.contains('on')) { marie.click(); await wait(400); }
     const bubble = App.$('#view [data-entry]');
     if (!bubble) throw new Error('aucun mail dans le dossier de démonstration');
+    bubble.scrollIntoView({ block: 'center' });
+    await wait(100);
     const r = bubble.getBoundingClientRect();
     await App.call('test:rightclick', r.left + 30, r.top + r.height / 2);
     let menu;
@@ -156,17 +221,79 @@
     await wait(500);
     const note = App.$('#view .conv-note');
     if (!note || !/devis envoyé/.test(note.textContent)) throw new Error('la note ne s’affiche pas dans la conversation');
-    if (note.nextElementSibling !== App.$('#view .bubble.active')) throw new Error('la note n’est pas juste au-dessus de son mail dans la conversation');
+    if (!note.nextElementSibling.classList.contains('conv-note-meta') || note.nextElementSibling.nextElementSibling !== App.$('#view .bubble.active')) throw new Error('la note n’est pas juste au-dessus de son mail dans la conversation');
     if (App.$('#view [data-detail] .conv-note, #view [data-detail] .entry-note')) throw new Error('la note est encore affichée dans la colonne de droite');
     console.log('SHOT client-note');
     await wait(400);
+  }]);
+
+  // Test automatique : durée de conservation des dossiers.
+  App.extraSelftests.push(['conservation des dossiers', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.go('clients');
+    await wait(200);
+    if (App.$('#view [data-cl-review]')) throw new Error('un dossier récent est proposé à la vérification');
+    const ago = (m) => { const d = new Date(); d.setMonth(d.getMonth() - m); return d.toISOString(); };
+    const ids = {};
+    for (const k of ['Ancien A', 'Ancien B', 'Ancien C']) {
+      const c = await App.call('clients:save', { name: k, emails: [] });
+      ids[k] = c.id;
+      await App.call('test:oldClient', c.id, ago(37));
+    }
+    await App.go('dashboard');
+    await wait(200);
+    if (!App.$('#view [data-cl-due]')) throw new Error('les dossiers à vérifier ne sont pas signalés sur le tableau de bord');
+    App.$('#view [data-cl-due]').click();
+    await wait(500);
+    const rv = App.$('.lf-review');
+    if (!rv || rv.querySelectorAll('[data-rev]').length !== 3) throw new Error('la liste des dossiers à vérifier est incorrecte');
+    const set = (k, v) => { rv.querySelector(`[data-rev="${ids[k]}"] select`).value = v; };
+    set('Ancien A', 'del'); set('Ancien B', 'keep');
+    console.log('SHOT clients-review');
+    await wait(400);
+    rv.querySelector('[type=submit]').click();
+    await wait(200);
+    App.$$('.modal').pop().querySelector('[type=submit]').click();
+    await wait(500);
+    const list = await App.call('clients:list');
+    if (list.some((c) => c.id === ids['Ancien A'])) throw new Error('le dossier choisi n’est pas supprimé');
+    if (!list.some((c) => c.id === ids['Ancien B']) || App.clientsToReview(list).map((c) => c.id).join() !== ids['Ancien C']) throw new Error('« Garder » ou « Décider plus tard » ne fonctionne pas');
+    console.log('SHOT clients-due');
+    await wait(400);
+    await App.call('clients:remove', ids['Ancien B']);
+    await App.call('clients:remove', ids['Ancien C']);
+    await App.refresh();
+  }]);
+
+  // Test automatique : menu « ⋯ » → « Épingler » → le dossier passe au-dessus de la liste, puis revient.
+  App.extraSelftests.push(['dossier épinglé', async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    await App.go('clients');
+    await wait(200);
+    const rows = () => [...App.$$('#view .client-row')];
+    const groups = () => [...App.$$('#view [data-clients] .mbox-group')].map((g) => g.textContent);
+    const id = rows().pop().dataset.id;
+    const toggle = async (re) => {
+      App.$(`#view .client-row[data-id="${CSS.escape(id)}"] [data-more]`).click();
+      await wait(250);
+      const b = [...App.$$('.pop-menu button')].find((x) => re.test(x.textContent));
+      if (!b) throw new Error('action d’épinglage absente du menu du dossier');
+      b.click();
+      await wait(400);
+    };
+    await toggle(/^\s*Épingler/);
+    if (rows()[0].dataset.id !== id || !/Épinglés/.test(groups()[0]) || !/Clients/.test(groups()[1])) throw new Error('le dossier épinglé n’est pas au-dessus de la liste');
+    console.log('SHOT client-pinned');
+    await wait(400);
+    await toggle(/Désépingler/);
+    if (groups().some((g) => /Épinglés/.test(g))) throw new Error('le dossier reste épinglé');
   }]);
 
   // ---------- Créer / modifier un dossier ----------
   const CLIENT_FIELDS = [
     { name: 'name', label: 'Nom du client', required: true, full: true, placeholder: 'Ex. : Marie Dupont' },
     { name: 'emails', label: 'Adresse(s) mail', full: true, placeholder: 'Ex. : marie.dupont@exemple.fr', hint: 'Plusieurs adresses possibles, séparées par une virgule. Les mails reçus de ces adresses, et ceux qu’on leur envoie, sont rangés automatiquement dans le dossier.' },
-    { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, placeholder: 'Ex. : client fidèle, préfère une chambre au calme…' },
+    { name: 'notes', label: 'Notes', type: 'textarea', rows: 3, placeholder: 'Ex. : client fidèle, préfère une chambre au calme…', hint: App.PRIVACY_HINT },
   ];
   async function editClient(c = {}) {
     const saved = await App.modal({
@@ -254,7 +381,7 @@
         return App.call('clients:addEntry', c.id, { dir: w('dir'), date: w('date'), subject: w('subject'), text: w('text'), by: App.me() });
       },
     });
-    if (ok && ok.id) { state.entry = ok.id; App.toast('Mail ajouté au dossier', 'ok'); App.refresh(); }
+    if (ok && ok.id) { state.entry = ok.id; state.reading = true; App.toast('Mail ajouté au dossier', 'ok'); App.refresh(); }
   }
 
   async function deleteClient(c) {
@@ -273,22 +400,39 @@
       if (App.mailGate(el, 'les dossiers clients')) return;
       await App.loadMails();
       sentList = await App.call('sent:list').catch(() => []);
-      // Dossiers rangés par dernière activité : le dernier mail reçu ou envoyé en haut.
-      const all = (await App.call('clients:list')).sort((a, b) => String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.name.localeCompare(b.name, 'fr'));
+      // Dossiers épinglés d'abord, puis par dernière activité : le dernier mail reçu ou envoyé en haut.
+      const all = (await App.call('clients:list')).sort((a, b) => !!b.pinned - !!a.pinned || String(b.lastAt || '').localeCompare(String(a.lastAt || '')) || a.name.localeCompare(b.name, 'fr'));
       if (state.selected && !all.some((c) => c.id === state.selected)) state.selected = null;
       if (!state.selected && all.length) state.selected = all[0].id;
       const c = state.selected ? await App.call('clients:get', state.selected) : null;
       const entries = c ? sorted(c) : [];
-      if (c && !entries.some((e) => e.id === state.entry)) state.entry = entries[0]?.id || null;
+      if (!entries.some((e) => e.id === state.entry)) state.entry = null;
       const entry = entries.find((e) => e.id === state.entry) || null;
+      if (!entry) state.reading = false;
 
       el.classList.add('mail-page');
       el.innerHTML = `
-        <div class="mail-layout">
+        <div class="mail-layout one dossier ${state.reading ? 'reading' : ''}">
           <aside class="card mbox-side" data-side>${sideHtml(all)}</aside>
           <div class="card mail-list-card" data-mid>${listHtml(c)}</div>
-          <div class="card mail-detail" data-detail>${entryHtml(c, entry)}</div>
+          <div class="card mail-detail" data-detail>${state.reading ? entryHtml(c, entry) : ''}</div>
         </div>`;
+      // Mail ouvert : la liste des clients se cache, la conversation passe à gauche et le mail à droite.
+      // La conversation change de largeur : le mail ouvert y reste en vue.
+      const setReading = (on) => {
+        const conv = el.querySelector('[data-list]');
+        state.reading = on;
+        el.querySelector('.mail-layout').classList.toggle('reading', on);
+        // Pendant et après le glissement des panneaux, le mail ouvert reste en vue dans la conversation.
+        const keep = () => { const act = conv && conv.querySelector('.bubble.active'); if (act) conv.scrollTop = act.offsetTop - conv.clientHeight / 2 + act.offsetHeight / 2; };
+        keep();
+        setTimeout(keep, 320);
+      };
+      const showEntry = (id) => {
+        state.entry = id;
+        el.querySelectorAll('[data-entry]').forEach((x) => x.classList.toggle('active', x.dataset.entry === id));
+        el.querySelector('[data-detail]').innerHTML = entryHtml(c, entries.find((x) => x.id === id));
+      };
 
       const side = el.querySelector('[data-side]');
       side.querySelector('[data-q]').addEventListener('input', App.debounce((e) => {
@@ -298,6 +442,7 @@
       const clientActions = async (id, anchor) => {
         const cl = await App.call('clients:get', id);
         App.popMenu(anchor, [
+          { label: cl.pinned ? 'Désépingler le dossier' : 'Épingler le dossier', icon: cl.pinned ? 'pin-off' : 'pin', run: async () => { await App.call('clients:pin', id, !cl.pinned); App.refresh(); } },
           { label: 'Ajouter un mail au dossier', icon: 'mail-plus', run: () => addMail(cl) },
           { label: 'Modifier le dossier', icon: 'pencil', run: async () => { if (await editClient(cl)) App.refresh(); } },
           '-',
@@ -309,22 +454,25 @@
         if (more) { e.stopPropagation(); return clientActions(more.closest('[data-id]').dataset.id, more); }
         if (e.target.closest('[data-new]')) {
           const saved = await editClient();
-          if (saved) { state.selected = saved.id; state.entry = null; App.refresh(); }
+          if (saved) { state.selected = saved.id; state.entry = null; state.reading = false; App.refresh(); }
           return;
         }
+        if (e.target.closest('[data-cl-review]')) return review(all);
         const row = e.target.closest('[data-id]');
-        if (row && row.dataset.id !== state.selected) { state.selected = row.dataset.id; state.entry = null; App.refresh(); }
+        if (!row) return;
+        if (row.dataset.id !== state.selected) { state.selected = row.dataset.id; state.entry = null; state.reading = false; App.refresh(); }
+        else if (state.reading) setReading(false); // même dossier : revenir à sa conversation
       });
       el.querySelector('[data-mid]').addEventListener('click', async (e) => {
+        if (e.target.closest('[data-back]')) return setReading(false);
         const noteEl = e.target.closest('[data-note-entry]');
         if (noteEl && e.target.closest('[data-note-edit]')) return editNote(noteEl.dataset.noteEntry);
         if (noteEl && e.target.closest('[data-note-del]')) return deleteNote(noteEl.dataset.noteEntry);
         // Clic sur la note : ouvre le mail qu'elle accompagne.
         const item = e.target.closest('[data-entry]') || (noteEl && el.querySelector(`[data-entry="${CSS.escape(noteEl.dataset.noteEntry)}"]`));
         if (item) {
-          state.entry = item.dataset.entry;
-          el.querySelectorAll('[data-entry]').forEach((x) => x.classList.toggle('active', x === item));
-          el.querySelector('[data-detail]').innerHTML = entryHtml(c, entries.find((x) => x.id === state.entry));
+          showEntry(item.dataset.entry);
+          setReading(true);
           return;
         }
         if (e.target.closest('[data-act="add"]')) addMail(c);
@@ -334,7 +482,7 @@
             title: `Nouveau mail à ${c.name}`, to: c.emails[0], firstName: c.name, accounts: true,
             send: (draft) => App.call('mail:compose', { ...draft, clientId: c.id }),
             sentToast: 'Mail envoyé',
-            after: () => { state.entry = null; App.refresh(); },
+            after: () => { state.entry = null; state.reading = false; App.refresh(); },
           });
         }
       });
@@ -357,7 +505,7 @@
                 </div>
               </div>
               <textarea data-note-text rows="6" placeholder="Ex. : rappelé le client, chambre 12 confirmée, attend un devis…">${esc(en.note?.text || '')}</textarea>
-              <div class="note-edit-foot">${App.icon('eye')} Visible seulement par l’équipe, au-dessus du mail dans la conversation.</div>
+              <div class="note-edit-foot">${App.icon('eye')} Visible seulement par l’équipe. ${App.PRIVACY_HINT}</div>
             </div>`,
           submitLabel: 'Enregistrer',
           onOpen: (body) => setTimeout(() => body.querySelector('[data-note-text]').focus(), 40),
@@ -378,11 +526,7 @@
         if (!item) return;
         e.preventDefault();
         const id = item.dataset.entry;
-        if (state.entry !== id) {
-          state.entry = id;
-          el.querySelectorAll('[data-entry]').forEach((x) => x.classList.toggle('active', x === item));
-          el.querySelector('[data-detail]').innerHTML = entryHtml(c, entries.find((x) => x.id === id));
-        }
+        if (state.entry !== id) showEntry(id); // préparé (pour « Retirer du dossier »), sans quitter la conversation
         const en = entries.find((x) => x.id === id);
         const live = mailTarget(en);
         App.popMenu({ x: e.clientX, y: e.clientY }, [
@@ -396,11 +540,13 @@
         ]);
       });
       el.querySelector('[data-detail]').addEventListener('click', async (e) => {
+        if (e.target.closest('[data-back]')) return setReading(false);
         const open = e.target.closest('[data-open-id]');
         if (open) return openTarget({ kind: open.dataset.openKind, id: open.dataset.openId });
         if (e.target.closest('[data-del-entry]') && await App.confirm('Retirer ce mail du dossier ? Le mail reste dans la boîte mail.', 'Retirer')) {
           await App.call('clients:removeEntry', c.id, state.entry);
           state.entry = null;
+          state.reading = false;
           App.refresh();
         }
       });
@@ -408,6 +554,7 @@
     async selftest() {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const view = App.$('#view');
+      view.classList.add('no-anim'); // fenêtre de test cachée : les glissements ne s'y jouent pas
       const rows = view.querySelectorAll('.client-row');
       if (rows.length < 2) throw new Error(`les dossiers ne s’affichent pas (${rows.length})`);
       if ([...rows].some((r) => /Expedia|Paul Leroy|Entreprise Alpha/i.test(r.textContent))) throw new Error('un dossier a été créé automatiquement');
@@ -417,17 +564,24 @@
       if (items.length < 2) throw new Error('l’historique (reçu + envoyé) ne s’affiche pas');
       if (!view.querySelector('.bubble.in') || !view.querySelector('.bubble.out')) throw new Error('la conversation (reçus à gauche, envoyés à droite) ne s’affiche pas');
       if (view.querySelector('.client-row .n')) throw new Error('la pastille du nombre de mails est encore affichée');
-      if (!view.querySelector('[data-detail] .mail-body')) throw new Error('le mail ne s’affiche pas à droite');
+      const shown = (sel) => { const x = view.querySelector(sel); return !!x && x.offsetParent !== null && getComputedStyle(x).visibility !== 'hidden' && x.getBoundingClientRect().width > 40; };
+      if (!shown('.mail-list-card') || shown('.mail-detail')) throw new Error('la conversation n’est pas seule au départ');
       items[1].click();
-      await wait(200);
-      if (!view.querySelector('[data-entry].active') || view.querySelector('.conv-body')) throw new Error('le mail ne s’ouvre pas dans la colonne de droite');
+      await wait(450);
+      if (!view.querySelector('[data-entry].active') || !shown('[data-detail] .mail-body')) throw new Error('le mail ne s’ouvre pas');
+      if (shown('.mbox-side') || !shown('.mail-list-card')) throw new Error('mail ouvert : la liste des clients devrait être cachée et la conversation rester affichée');
+      if (view.querySelector('.mail-list-card').getBoundingClientRect().right > view.querySelector('.mail-detail').getBoundingClientRect().left) throw new Error('la conversation n’est pas à gauche du mail');
+      if (!shown('.conv-back')) throw new Error('le bouton « Retour » n’apparaît pas en tête de la conversation');
+      view.querySelector('.conv-back').click();
+      await wait(450);
+      if (!shown('.mail-list-card') || shown('.mail-detail') || !shown('.mbox-side')) throw new Error('« Dossiers » ne réaffiche pas la liste des dossiers');
       // Ajout manuel d'un mail saisi à la main, depuis le menu « ⋯ » du client.
       view.querySelector('.client-row.on [data-more]').click();
       await wait(250);
       if (!App.$('.pop-menu')) throw new Error('le menu ⋯ du dossier ne s’ouvre pas');
       console.log('SHOT clients-menu');
       await wait(400);
-      App.$('.pop-menu [data-i="0"]').click();
+      [...App.$$('.pop-menu button')].find((b) => /Ajouter un mail/.test(b.textContent)).click();
       await wait(250);
       App.$('.modal [data-m="write"]').click();
       App.$('.modal [data-w="subject"]').value = 'Appel téléphonique';
@@ -437,7 +591,7 @@
       if (!/Appel téléphonique/.test(view.querySelector('[data-detail]').textContent)) throw new Error('le mail ajouté à la main n’apparaît pas');
       // Écrire un mail depuis le dossier : il s'ajoute à la conversation, à droite.
       view.querySelector('[data-write]').click();
-      await wait(300);
+      for (let i = 0; i < 40 && !App.$('.modal [data-c="to"]'); i++) await wait(50);
       if (App.$('.modal [data-c="to"]').value !== 'marie.dupont@exemple.fr') throw new Error('l’adresse du client n’est pas remplie');
       App.$('.modal [data-c="subject"]').value = 'Votre séjour en juillet';
       console.log('SHOT clients-compose');
@@ -449,13 +603,15 @@
       console.log('SHOT clients-view');
       await wait(400);
       // Création d'un dossier
+      for (let i = 0; i < 40 && App.$('.modal'); i++) await wait(50); // la fenêtre précédente est bien refermée
       view.querySelector('[data-new]').click();
-      await wait(200);
+      for (let i = 0; i < 40 && !App.$('.modal [name="name"]'); i++) await wait(50);
       App.$('.modal [name="name"]').value = 'Client test';
       App.$('.modal [name="emails"]').value = 'test@exemple.fr';
       App.$('.modal [type=submit]').click();
-      await wait(400);
-      if (!/Client test/.test(view.querySelector('[data-side]').textContent)) throw new Error('le nouveau dossier n’apparaît pas');
+      for (let i = 0; i < 40 && !/Client test/.test(App.$('#view [data-side]')?.textContent || ''); i++) await wait(50);
+      if (!/Client test/.test(App.$('#view [data-side]').textContent)) throw new Error('le nouveau dossier n’apparaît pas');
+      view.classList.remove('no-anim');
     },
   });
 })();

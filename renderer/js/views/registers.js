@@ -71,7 +71,7 @@
     };
 
     App.register(cfg.id, {
-      title: cfg.title, icon: cfg.icon, parent: cfg.parent,
+      title: cfg.title, icon: cfg.icon, parent: cfg.parent, heading: cfg.heading,
       async render(el) {
         const all = await App.db.list(cfg.collection);
         updateBadge(all);
@@ -132,7 +132,7 @@
   // ---------- Maintenance ----------
   const PRIOS = ['Urgent', 'Normal', 'Quand possible'];
   makeRegister({
-    id: 'maintenance', collection: 'maintenance', title: 'Maintenance', icon: 'wrench', newLabel: 'Signaler un problème', newTitle: 'Nouveau problème technique',
+    id: 'maintenance', collection: 'maintenance', title: 'Maintenance', icon: 'wrench', heading: true, newLabel: 'Signaler un problème', newTitle: 'Nouveau problème technique',
     empty: 'Aucun problème signalé.',
     tabs: [
       { id: 'open', label: 'À réparer', filter: (x) => x.status !== 'Résolu' },
@@ -163,12 +163,6 @@
       { label: 'Statut', render: (x) => `<span class="pill ${x.status === 'Résolu' ? 'st-done' : 'st-doing'}">${esc(x.status)}</span>` },
     ],
     rowActions: (x) => (x.status !== 'Résolu' ? '<button class="btn btn-sm btn-primary" data-act="fix">Résolu</button>' : ''),
-    toolbar: () => '<button class="btn" data-tool="print">' + App.icon('printer') + ' Imprimer la liste</button>',
-    onTool(tool, items) {
-      if (tool !== 'print') return;
-      const rows = items.map((x) => `<tr><td>${esc(x.room)}</td><td>${esc(x.priority)}</td><td>${esc(x.issue)}</td><td>${esc(x.status)}</td><td>${esc(x.assignedTo || '')}</td></tr>`).join('');
-      App.printHtml('Maintenance', `<h1>Maintenance — ${new Date().toLocaleDateString('fr-FR')}</h1><table><tr><th>Lieu</th><th>Priorité</th><th>Problème</th><th>Statut</th><th>Confié à</th></tr>${rows}</table>`);
-    },
     async onAction(act, x) {
       if (act === 'fix') { await App.db.upsert('maintenance', { id: x.id, status: 'Résolu', resolvedAt: nowLocal() }); App.toast('Problème marqué comme résolu', 'ok'); }
       if (act === 'reopen') { await App.db.upsert('maintenance', { id: x.id, status: 'Signalé', resolvedAt: '' }); App.toast('Problème rouvert', 'ok'); }

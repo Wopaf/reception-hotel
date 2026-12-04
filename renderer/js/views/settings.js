@@ -1,4 +1,4 @@
-/* Paramètres, rangés par catégorie : général (et affichage), raccourcis, équipe, mails (boîtes et réponses), mises à jour, données. */
+/* Paramètres, rangés par catégorie : général (et affichage), raccourcis, équipe, mails (boîtes et réponses), confidentialité, mises à jour, données. */
 (function () {
   const { esc } = App;
   const state = { sec: 'general' };
@@ -7,6 +7,7 @@
     ['shortcuts', 'Raccourcis', 'link', 'Liens du menu de gauche'],
     ['team', 'Équipe', 'users', 'Membres, couleurs, thèmes'],
     ['mails', 'Mails', 'mail', 'Boîtes, signature, modèles'],
+    ['privacy', 'Confidentialité', 'shield-check', 'Consignes, code PIN, clients'],
     ['updates', 'Mises à jour', 'download', 'Version de l’application'],
     ['data', 'Données', 'database', 'Synchronisation, sauvegardes'],
   ];
@@ -77,7 +78,7 @@
             ${card('eye', 'Affichage', '', `
               ${row('Taille de l’interface', `Textes, boutons et listes. Au clavier : <span class="kbd">Ctrl</span> <span class="kbd">+</span> / <span class="kbd">Ctrl</span> <span class="kbd">−</span> / <span class="kbd">Ctrl</span> <span class="kbd">0</span>`,
                 `<div class="seg" data-zoom>${[0.8, 0.9, 1, 1.1, 1.2].map((v) =>
-                  `<button type="button" class="seg-btn ${Math.abs((s.uiZoom || 1) - v) < 0.01 ? 'on' : ''}" data-z="${v}" title="${v === 1 ? 'Taille normale' : `Taille de l’interface : ${Math.round(v * 100)} %`}">${Math.round(v * 100)} %</button>`).join('')}</div>`)}
+                  `<button type="button" class="seg-btn ${Math.abs((s.uiZoom || 0.9) - v) < 0.01 ? 'on' : ''}" data-z="${v}" title="${v === 0.9 ? 'Taille par défaut' : `Taille de l’interface : ${Math.round(v * 100)} %`}">${Math.round(v * 100)} %</button>`).join('')}</div>`)}
               ${row('Menu compact', 'Seulement les icônes : le menu s’ouvre au passage de la souris. Désactivé, il reste toujours ouvert.', toggle('data-compact-menu', s.compactMenu !== false))}
             `)}
             ${card('bell', 'Notifications', '', `<div data-autosave>
@@ -120,7 +121,7 @@
             ${card('refresh-cw', 'Relève des mails', '', `<div data-autosave>
               ${row('Fréquence de relève', 'Les nouveaux mails arrivent aussi instantanément quand la boîte le permet', num('syncIntervalMin', s.syncIntervalMin, 'min', 'min="1"'))}
               ${row('Période récupérée', 'Mails des derniers jours, à la première connexion et à chaque relève', num('daysBack', s.daysBack, 'jours', 'min="1" max="365"'))}
-              ${row('Oublier les mails traités après', 'Seulement dans l’application, pas sur le serveur. Les dossiers clients gardent leur historique.', num('retentionDays', s.retentionDays, 'jours', 'min="7"'))}
+              ${row('Oublier les mails après', 'Seulement dans l’application, pas sur le serveur (au moins la période récupérée). Les dossiers clients gardent leur historique.', num('retentionDays', s.retentionDays, 'jours', 'min="7"'))}
             </div>`)}
             ${card('notebook-pen', 'Signature', 'Ajoutée aux réponses, et à la place de {signature} dans les modèles. Mise en forme possible : gras, italique, liens…', `
               <div class="set-sig">
@@ -140,7 +141,7 @@
                   </div>`).join('')}
               </div>`)}
             ${card('file-text', 'Modèles de réponses', '', row('Textes prêts à l’emploi', 'Proposés quand on répond à un mail (confirmation, annulation, accès…) ; classés par groupe.', `<button class="btn btn-sm" data-go-templates>Ouvrir les modèles ${App.icon('arrow-right')}</button>`))}
-            ${card('shield-alert', 'Expéditeurs indésirables', 'Leurs mails vont directement dans Spam (aussi dans la boîte mail), sans notification. Un mail classé en spam ajoute son expéditeur ici ; « Remettre dans Reçus » l’en retire.', `
+            ${card('shield-alert', 'Expéditeurs indésirables', 'Leurs mails vont directement dans Spam (aussi dans la boîte mail), sans notification. Un mail classé en spam ajoute son expéditeur ici ; « Remettre dans la boîte de réception » l’en retire.', `
               <div class="spam-add set-add">
                 <input type="text" data-spam-new placeholder="Adresse (pub@exemple.fr) ou domaine entier (@exemple.fr)">
                 <button type="button" class="btn" data-spam-add>${App.icon('plus')} Bloquer</button>
@@ -149,12 +150,20 @@
                 ? (s.spamSenders || []).map((a) => `<span class="spam-chip">${App.icon(a.startsWith('@') ? 'globe' : 'user')}<span>${esc(a)}</span><button type="button" class="icon-btn" data-spam-rm="${esc(a)}" title="Ne plus bloquer ${esc(a)}">${App.icon('x')}</button></span>`).join('')
                 : '<span class="set-empty">Aucun expéditeur bloqué pour l’instant.</span>'}</div>`)}
           </section>
+          <section class="set-section" data-sec="privacy" ${state.sec === 'privacy' ? '' : 'hidden'}>
+            <div data-privacy-root></div>
+          </section>
           <section class="set-section" data-sec="updates" ${state.sec === 'updates' ? '' : 'hidden'}>
             <div data-upd-card>${App.updateCardHtml()}</div>
           </section>
           <section class="set-section" data-sec="data" ${state.sec === 'data' ? '' : 'hidden'}>
             ${App.cloudCardHtml(cloudSt)}
-            ${card('database', 'Données', 'Toutes les données sont enregistrées sur ce PC. Une copie de sauvegarde est faite automatiquement chaque jour (30 jours conservés).', `
+            ${card('history', 'Durées de conservation', 'Passé ce délai, les éléments sont proposés à la vérification. Rien n’est effacé sans votre accord. Réglage propre à ce PC.', `<div data-autosave>
+              ${row('Dossiers clients', 'Après le dernier échange : proposer de supprimer le dossier', num('clientMonths', s.clientMonths, 'mois', 'min="1" max="120"'))}
+              ${row('Objets perdus rendus', 'Proposer d’effacer le nom et l’adresse du client ; l’objet reste dans l’historique', num('lfReturnedMonths', s.lfReturnedMonths, 'mois', 'min="1" max="120"'))}
+              ${row('Objets perdus jamais réclamés', 'Demander ce que l’objet est devenu : donné, jeté, remis aux autorités ou gardé', num('lfKeptMonths', s.lfKeptMonths, 'mois', 'min="1" max="120"'))}
+            </div>`)}
+            ${card('database', 'Données', 'Les données sont enregistrées sur ce PC, sauf le contenu des mails, lu dans la boîte mail à l’ouverture. Une copie de sauvegarde est faite automatiquement chaque jour où l’application est lancée ; elle remplace la précédente. Les mails n’y sont pas copiés si Firebase est activé : ils se retéléchargent depuis la boîte mail.', `
               ${row('Exporter une sauvegarde', 'Une copie complète à garder sur une clé USB ou un autre ordinateur', '<button class="btn btn-sm" data-export>Exporter…</button>')}
               ${row('Dossier des données', 'Les fichiers de l’application et les sauvegardes automatiques', '<button class="btn btn-sm" data-folder>Ouvrir le dossier</button>')}`)}
           </section>
@@ -229,6 +238,7 @@
     const s = App.settings;
     App.bindUpdateCard(el.querySelector('[data-upd-card]'));
     App.bindCloudCard(el);
+    App.mountPrivacy(el.querySelector('[data-privacy-root]'));
     el.querySelectorAll('[data-banner-choose]').forEach((b) => b.addEventListener('click', async () => {
       try {
         if (await App.call('banner:choose', b.dataset.bannerChoose)) { App.toast('Image enregistrée', 'ok'); App.refresh(); }
@@ -368,7 +378,7 @@
     // Réglages enregistrés automatiquement dès qu'on modifie un champ.
     const GEN = [
       { name: 'hotelName' }, { name: 'signature' }, { name: 'cashFloat', type: 'number' }, { name: 'syncIntervalMin', type: 'number' },
-      { name: 'daysBack', type: 'number' }, { name: 'retentionDays', type: 'number' }, { name: 'sound', type: 'checkbox' },
+      { name: 'daysBack', type: 'number' }, { name: 'retentionDays', type: 'number' }, { name: 'lfReturnedMonths', type: 'number' }, { name: 'lfKeptMonths', type: 'number' }, { name: 'clientMonths', type: 'number' }, { name: 'sound', type: 'checkbox' },
     ];
     el.querySelectorAll('[data-autosave]').forEach((box) => box.addEventListener('change', async (e) => {
       const f = GEN.find((x) => x.name === e.target.name);
@@ -377,6 +387,9 @@
       if (f.name === 'syncIntervalMin') v = Math.max(1, v || 5);
       if (f.name === 'daysBack') v = Math.min(365, Math.max(1, v || 30));
       if (f.name === 'retentionDays') v = Math.max(7, v || 120);
+      if (f.name === 'lfReturnedMonths') v = Math.min(120, Math.max(1, Math.round(v || 3)));
+      if (f.name === 'lfKeptMonths') v = Math.min(120, Math.max(1, Math.round(v || 12)));
+      if (f.name === 'clientMonths') v = Math.min(120, Math.max(1, Math.round(v || 36)));
       if (f.name === 'cashFloat') v = v || 0;
       if (f.type === 'number') e.target.value = v;
       await App.saveSettings({ [f.name]: v });

@@ -48,7 +48,9 @@
     ${else}
       StrCpy $1 ""
     ${endif}
-    ${StdUtils.ExecShellAsUser} $0 "$launchLink" "open" "$1"
+    ; On lance le programme installé lui-même, pas le raccourci du menu Démarrer :
+    ; un ancien raccourci (gardé lors des mises à jour) pourrait pointer vers une autre copie de l'application.
+    ${StdUtils.ExecShellAsUser} $0 "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "open" "$1"
   FunctionEnd
 
   Function CreateDesktopShortcut

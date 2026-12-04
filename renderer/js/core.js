@@ -112,11 +112,6 @@
     setTimeout(() => el.remove(), type === 'error' ? 6000 : 3000);
   };
 
-  App.statusPill = (st) => {
-    const map = { todo: ['st-todo', 'À traiter'], doing: ['st-doing', 'En cours'], done: ['st-done', 'Traité'] };
-    const [cls, label] = map[st] || map.todo;
-    return `<span class="pill ${cls}">${label}</span>`;
-  };
   App.catPill = (catId) => {
     const c = App.categories.find((x) => x.id === catId);
     if (!c) return '<span class="pill">Non classé</span>';
@@ -138,7 +133,7 @@
   // Texte simple : *gras* et _italique_ (habitude des mails en texte brut) et adresses web en liens.
   App.mailBodyHtml = (m) => {
     if (m.rich) return m.rich; // déjà nettoyé à la relève (seulement <b>, <i> et liens)
-    return App.esc(m.text || m.snippet || '(mail vide)')
+    return App.esc(m.text || m.snippet || (m.partial ? '(contenu pas encore récupéré dans la boîte mail)' : '(mail vide)'))
       .replace(/(^|[\s(])\*([^*\n]{1,120}?)\*(?=[\s.,;:!?)]|$)/gm, '$1<b>$2</b>')
       .replace(/(^|[\s(])_([^_\n]{1,120}?)_(?=[\s.,;:!?)]|$)/gm, '$1<i>$2</i>')
       .replace(URL_RE, (u) => `<a class="mail-link" href="#" data-href="${u}">${u}</a>`);
@@ -182,7 +177,7 @@
     App.$$('.pop-menu').forEach((m) => m.remove());
     const menu = document.createElement('div');
     menu.className = 'menu pop-menu';
-    menu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>'
+    menu.innerHTML = items.map((it, i) => (it === '-' ? '<div class="menu-sep"></div>' : it.title ? `<div class="menu-title">${App.esc(it.title)}</div>`
       : `<button type="button" data-i="${i}" class="${it.danger ? 'danger' : ''}">${App.icon(it.icon)} ${App.esc(it.label)}</button>`)).join('');
     document.body.appendChild(menu);
     // anchor : un élément (menu sous l'élément) ou un point { x, y } (menu du clic droit, à la souris).
@@ -387,7 +382,7 @@
       const form = wrap.querySelector('form');
       const body = wrap.querySelector('.modal-body');
       const close = (val) => { wrap.remove(); document.removeEventListener('keydown', onKey); resolve(val); };
-      const onKey = (e) => { if (e.key === 'Escape') close(undefined); };
+      const onKey = (e) => { if (e.key === 'Escape' && root.lastElementChild === wrap) close(undefined); }; // fenêtres empilées : seule celle du dessus se ferme
       document.addEventListener('keydown', onKey);
       wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) close(undefined); });
       App.$$('[data-close]', wrap).forEach((b) => b.addEventListener('click', () => close(undefined)));
@@ -441,6 +436,8 @@
     }
     return `<label class="field ${f.full || f.type === 'textarea' ? 'full' : ''}"><span>${App.esc(f.label)}${f.required ? ' *' : ''}</span>${input}${f.hint ? `<span class="hint">${App.esc(f.hint)}</span>` : ''}</label>`;
   };
+  // Rappel sous les champs de note partagés (voir Paramètres → Confidentialité).
+  App.PRIVACY_HINT = 'Pas de numéro de carte, de pièce d’identité ni d’information de santé.';
   App.formHtml = (fields, values = {}) => `<div class="form">${fields.map((f) => App.fieldHtml(f, values[f.name])).join('')}</div>`;
   App.readForm = (root, fields) => {
     const out = {};
@@ -497,7 +494,7 @@
     nav.innerHTML = App.nav.filter((g) => !last.includes(g)).map(groupHtml).join('')
       + (shortcuts.length ? `<div class="nav-group nav-group-sc">Raccourcis<button type="button" class="nav-sc-set" data-sc-settings title="Gérer les raccourcis" aria-label="Gérer les raccourcis">${App.icon('settings')}</button></div>${shortcuts.filter((x) => !x.parent).map((x) => (x.type === 'menu' ? `
         <button class="nav-item nav-shortcut nav-sc-menu" data-sc-menu="${App.esc(x.id)}" title="${App.esc(x.name)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('chevron-right')}</span></button>` : `
-        <button class="nav-item nav-shortcut" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.name)} — ${App.esc(x.target)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`)).join('')}` : '')
+        <button class="nav-item nav-shortcut" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.name)} — ${App.esc(x.target)}"><span class="ico">${App.scIconHtml(x)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`)).join('')}` : '')
       + last.map(groupHtml).join('');
     App.$$('.nav-item[data-view]', nav).forEach((b) => b.addEventListener('click', () => {
       App.go(b.dataset.view);
@@ -509,6 +506,27 @@
       App.call('shortcut:open', b.dataset.shortcut).catch((err) => App.toast(err.message, 'error'));
     }));
     App.$$('.nav-item[data-sc-menu]', nav).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); App.toggleScMenu(b); }));
+    App.loadScIcons(); // icônes des fichiers / applications pas encore chargées : le menu se redessine une fois prêtes
+  };
+
+  // ---------- Icône d'un raccourci ----------
+  // « Icône du fichier » cochée : la vraie icône Windows de l'application, du fichier ou du dossier ; sinon le pictogramme choisi.
+  App.scIcons = new Map(); // chemin → image (ou null : pas d'icône, on garde le pictogramme)
+  App.scIconHtml = (x) => {
+    const src = x.fileIcon ? App.scIcons.get(x.target) : null;
+    return src ? `<img class="sc-img" src="${App.esc(src)}" alt="">` : App.icon(x.icon || 'file');
+  };
+  let scIconsLoading = false;
+  App.loadScIcons = async () => {
+    if (scIconsLoading) return;
+    const todo = [...new Set((App.settings?.shortcuts || []).filter((x) => x.fileIcon && x.target && !App.scIcons.has(x.target)).map((x) => x.target))];
+    if (!todo.length) return;
+    scIconsLoading = true;
+    try {
+      for (const t of todo) App.scIcons.set(t, await App.call('shortcut:icon', t).catch(() => null));
+    } finally { scIconsLoading = false; }
+    App.renderNav();
+    App.onScIcons?.(); // page des raccourcis ouverte : elle se redessine aussi
   };
 
   // Sous-menu d'un menu de raccourcis : volet à droite du menu, à la couleur du thème.
@@ -534,7 +552,7 @@
     f.className = 'sc-flyout';
     f.dataset.menu = id;
     f.innerHTML = `<div class="sc-fly-title">${App.icon(menu?.icon || 'folder')}<span>${App.esc(menu?.name || '')}</span></div>
-      ${kids.map((x) => `<button type="button" class="sc-fly-item" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.target)}"><span class="ico">${App.icon(x.icon)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`).join('')
+      ${kids.map((x) => `<button type="button" class="sc-fly-item" data-shortcut="${App.esc(x.id)}" title="${App.esc(x.target)}"><span class="ico">${App.scIconHtml(x)}</span><span class="lbl">${App.esc(x.name)}</span><span class="nav-sc-mark">${App.icon('external-link')}</span></button>`).join('')
         || '<div class="sc-fly-empty">Menu vide : glissez-y des raccourcis dans Paramètres → Raccourcis.</div>'}`;
     document.body.appendChild(f);
     btn.classList.add('on');
@@ -556,13 +574,34 @@
   // ---------- Connexion internet ----------
   // Bandeau en haut des pages qui en ont besoin (vue avec « needsNet » : le message propre à la page).
   App.online = true;
+  // Pages dont les données sont dans Firebase : sans connexion, on consulte mais on ne crée ni ne modifie rien.
+  const READ_ONLY_MSG = 'Sans internet, vous ne pouvez pas créer ou modifier. Les dernières données reçues restent consultables.';
+  const CLOUD_PAGES = ['handover', 'checklists', 'lostFound', 'maintenance', 'clients', 'templates', 'categories'];
+  const WRITE_BTN = '[data-new], [data-edit], [data-del], [data-read], [data-read-all], .cl-item, [data-act], [data-d="edit"], [data-d="del"], [data-lf="edit"], [data-lf="back"], [data-lf="restock"], [data-lf="del"], [data-lf-review], [data-cl-review], [data-more], [data-note-edit], [data-note-del], [data-del-entry]';
+  const WRITE_PAGE = { templates: '[data-id]', categories: '.cat-card button, .cat-card input, .cat-card label, [data-reclass]' };
+  const WRITE_OTHER = '[data-faq-new], [data-faq-edit], [data-faq-del], [data-add-staff-btn], [data-rm-staff], [data-edit-staff]'; // tableau de bord, équipe
+  App.cloudWritable = true;
+  App.readOnly = () => !App.cloudWritable && CLOUD_PAGES.includes(App.current);
+  App.setCloudWritable = (ok) => { App.cloudWritable = !!ok; App.updateNetbar(); };
+  document.addEventListener('click', (e) => {
+    if (App.cloudWritable || !e.target.closest?.('#view, .lf-modal')) return;
+    const sel = App.readOnly() ? [WRITE_BTN, WRITE_PAGE[App.current], WRITE_OTHER].filter(Boolean).join(', ') : WRITE_OTHER;
+    if (!e.target.closest(sel)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    App.toast('Sans internet, vous ne pouvez pas créer ou modifier', 'error');
+  }, true);
+  // Modification refusée par l'application (ex. connexion perdue pendant la saisie) : toujours expliquée.
+  window.addEventListener('unhandledrejection', (e) => { if (/^Sans internet/.test(e.reason?.message || '')) App.toast(e.reason.message, 'error'); });
   App.updateNetbar = () => {
     const bar = App.$('#netbar');
     if (!bar) return;
-    const msg = App.views[App.current]?.needsNet;
-    const show = !App.online && !!msg;
+    const ro = App.readOnly();
+    const msg = ro ? READ_ONLY_MSG : App.views[App.current]?.needsNet;
+    const show = ro || (!App.online && !!msg);
+    App.$('#view')?.classList.toggle('cloud-ro', ro);
     bar.hidden = !show;
-    if (show) bar.innerHTML = `${App.icon('wifi-off')}<div class="grow"><b>Pas de connexion internet</b><span>${App.esc(msg)}</span></div><button type="button" class="btn btn-sm" data-net-retry>Réessayer</button>`;
+    if (show) bar.innerHTML = `${App.icon('wifi-off')}<div class="grow"><b>${ro && App.online ? 'Connexion à Firebase en attente' : 'Pas de connexion internet'}</b><span>${App.esc(msg)}</span></div><button type="button" class="btn btn-sm" data-net-retry>Réessayer</button>`;
   };
   App.setOnline = (ok) => {
     const was = App.online;
@@ -623,8 +662,11 @@
     await App.views[id].render(el);
     if (App.current !== id) return;
     // Écran « plein cadre » (ex. Mails) : la page ne défile pas, seules ses zones internes défilent.
-    host.classList.toggle('fit', !!App.views[id].fit);
-    host.replaceChildren(el);
+    const v = App.views[id];
+    host.classList.toggle('fit', !!v.fit);
+    // Titre de la page (option heading), au-dessus du contenu.
+    const head = v.heading ? Object.assign(document.createElement('header'), { className: 'page-title', innerHTML: `${App.icon(v.icon)}<h1>${App.esc(v.heading === true ? v.title : v.heading)}</h1>` }) : null;
+    host.replaceChildren(...(head ? [head] : []), el);
     if (App.applySyncState) App.applySyncState();
     host.scrollTop = resetScroll ? 0 : top;
   };

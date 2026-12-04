@@ -3,11 +3,12 @@
    et depuis Paramètres → Données. */
 (function () {
   const { esc } = App;
-  const RULES = `{
+  // Accès réservé au compte de l'hôtel : un autre compte créé dans le projet Firebase ne peut rien lire.
+  const rules = (email) => `{
   "rules": {
     "rh": {
-      ".read": "auth != null",
-      ".write": "auth != null",
+      ".read": "auth != null && auth.token.email == '${email}'",
+      ".write": "auth != null && auth.token.email == '${email}'",
       "c": { "$col": { ".indexOn": ["u"] } }
     }
   }
@@ -53,7 +54,7 @@ const firebaseConfig = {
             <li>Sur <b>console.firebase.google.com</b>, créez un projet (plan gratuit « Spark », pas besoin de carte bancaire).</li>
             <li><b>Créer → Realtime Database</b> → « Créer une base de données », région Europe, mode verrouillé.</li>
             <li>Dans l’onglet <b>Règles</b> de la base, remplacez tout par le texte ci-dessous, puis <b>Publier</b> :
-              <pre class="cs-rules" data-cs-rules>${esc(RULES)}</pre>
+              <pre class="cs-rules" data-cs-rules>${esc(rules('adresse-du-compte@votre-hotel.fr'))}</pre>
               <button type="button" class="btn btn-sm cs-copy" data-cs-copy>${App.icon('copy')} Copier les règles</button></li>
             <li><b>Créer → Authentication</b> → « Commencer » → méthode <b>Adresse e-mail/Mot de passe</b> → Activer.
               Onglet <b>Utilisateurs</b> → « Ajouter un utilisateur » : c’est le compte de l’hôtel, le même sur tous les PC.</li>
@@ -68,7 +69,13 @@ const firebaseConfig = {
     const $ = (s) => el.querySelector(s);
     setTimeout(() => $('[data-cs-config]').focus(), 60);
     const close = (val) => { el.classList.add('leaving'); setTimeout(() => el.remove(), 260); resolve(val); };
-    $('[data-cs-copy]').addEventListener('click', () => App.copy(RULES, 'Règles copiées'));
+    // Les règles reprennent l'adresse saisie plus haut (Firebase la garde en minuscules).
+    const myRules = () => rules($('[data-cs-email]').value.trim().toLowerCase().replace(/['"\\]/g, '') || 'adresse-du-compte@votre-hotel.fr');
+    $('[data-cs-email]').addEventListener('input', () => { $('[data-cs-rules]').textContent = myRules(); });
+    $('[data-cs-copy]').addEventListener('click', () => {
+      if (!$('[data-cs-email]').value.includes('@')) return App.toast('Indiquez d’abord l’adresse du compte de l’hôtel, plus haut : les règles lui sont réservées', 'error');
+      App.copy(myRules(), 'Règles copiées');
+    });
     // Console Firebase : la configuration se trouve dans Paramètres du projet → Vos applications.
     // Page « Paramètres du projet » : directement celle du projet s'il est déjà connu, sinon Firebase demande de choisir le projet (« _ »).
     $('[data-cs-console]').addEventListener('click', () => {
@@ -113,8 +120,8 @@ const firebaseConfig = {
     const row = (label, hint, ctl) => `<div class="set-row"><div class="set-row-txt"><b>${label}</b>${hint ? `<span>${hint}</span>` : ''}</div><div class="set-row-ctl">${ctl}</div></div>`;
     return `<div class="card set-card" data-cloud-card>
       <div class="set-card-head"><h2>${App.icon('cloud')} Synchronisation entre PC</h2>${pill}</div>
-      <p class="set-desc">Avec Firebase, tous les PC de la réception partagent les mêmes données (passation, rappels, objets trouvés, dossiers clients, suivi des mails…).
-        Les mails eux-mêmes sont relevés par chaque PC.</p>
+      <p class="set-desc">Avec Firebase, tous les PC de la réception partagent les mêmes données (passation, checklists, historique de caisse, objets perdus, maintenance, dossiers clients, modèles, catégories, suivi des mails et équipe).
+        Les rappels, les raccourcis et les autres paramètres restent propres à chaque PC. Sans internet, les données partagées sont seulement consultables, sauf la caisse.</p>
       ${st.configured ? `
         ${row('Projet Firebase', esc(st.projectId || '—'), '')}
         ${row('Compte de l’hôtel', esc(st.email), '')}
@@ -165,12 +172,30 @@ const firebaseConfig = {
     if (!/Connectée/.test(App.$('#view [data-cloud-card]').textContent)) throw new Error('Paramètres → Données n’indique pas que la synchronisation est active');
     console.log('SHOT cloud-settings');
     await wait(300);
-    // Un rappel ajouté « sur un autre PC » apparaît tout seul dans la page Rappels.
-    await App.go('reminders');
-    await App.call('test:cloudRemote', 'reminders', { id: 'remote-1', title: 'Rappel venu d’un autre PC', at: App.datetimeValue(new Date(Date.now() + 3600000)), repeat: 'none' });
+    // Une note ajoutée « sur un autre PC » apparaît toute seule dans la page Passation.
+    await App.go('handover');
+    await App.call('test:cloudRemote', 'handover', { id: 'remote-1', text: 'Note venue d’un autre PC', author: 'Sami', createdAt: new Date().toISOString(), readBy: [] });
     for (let i = 0; i < 20 && !/autre PC/.test(App.$('#view').textContent); i++) await wait(100);
     if (!/autre PC/.test(App.$('#view').textContent)) throw new Error('une modification faite sur un autre PC n’apparaît pas');
-    await App.db.remove('reminders', 'remote-1');
+    // Sans connexion : message, boutons bloqués, enregistrement refusé ; la caisse et les rappels fonctionnent.
+    await App.call('test:cloudOnline', false);
+    await wait(150);
+    if (App.$('#netbar').hidden || !/créer ou modifier/.test(App.$('#netbar').textContent)) throw new Error('la page Passation ne dit pas qu’on ne peut pas modifier sans internet');
+    if (!/autre PC/.test(App.$('#view').textContent)) throw new Error('les notes ne sont plus consultables sans internet');
+    console.log('SHOT cloud-readonly');
+    await wait(400);
+    App.$('#view [data-new]').click();
+    await wait(200);
+    if (App.$('.modal')) throw new Error('on peut encore créer une note sans internet');
+    for (const col of ['handover', 'checklists', 'checklistRuns', 'lostFound', 'maintenance', 'templates', 'categories']) {
+      if (await App.db.upsert(col, { id: 'interdit' }).then(() => true, () => false)) throw new Error('modification acceptée sans internet : ' + col);
+    }
+    if (await App.call('clients:save', { name: 'Interdit' }).then(() => true, () => false)) throw new Error('dossier créé sans internet');
+    for (const col of ['cashCounts', 'reminders']) await App.db.remove(col, (await App.db.upsert(col, { title: 'ok', counts: {}, total: 0 })).id);
+    await App.call('test:cloudOnline', true);
+    await wait(150);
+    if (!App.$('#netbar').hidden) throw new Error('le message reste affiché quand la connexion revient');
+    await App.db.remove('handover', 'remote-1');
     await App.call('cloud:disconnect');
   }]);
 })();

@@ -4,12 +4,27 @@ const crypto = require('crypto');
 const id = () => crypto.randomUUID();
 const now = () => new Date().toISOString();
 
+// Mots-clés « forts » des catégories de départ (3 points au lieu de 1) : ceux qui disent clairement de quoi parle le mail.
+// Les mots banals (réservation, chambre…) restent normaux pour ne pas l'emporter sur un mot parlant (séminaire…).
+const STRONG_DEFAULTS = {
+  'Annulation': ['annulation', 'annulée', 'cancellation', 'cancelled', 'canceled', 'stornierung', 'cancelación'],
+  'Modification': ['modification', 'changement de date', 'changement de réservation', 'amendment', 'change of reservation'],
+  'Réclamation': ['réclamation', 'plainte', 'inadmissible', 'remboursement', 'complaint', 'refund'],
+  'Objet perdu': ['objet perdu', 'objets trouvés', 'lost and found', 'left behind'],
+  'Réservation': ['new booking'],
+  'Groupes / Séminaires': ['groupe', 'séminaire', 'seminaire', 'conférence', 'salle de réunion', 'mariage', 'group booking', 'seminar', 'meeting room'],
+  'Facturation': ['facture', 'invoice', 'note de frais'],
+  "Demande d'information": ['disponibilité', 'availability'],
+  'Publicité / Newsletter': ['newsletter', 'se désabonner', 'désinscrire', 'unsubscribe', 'webinar'],
+};
+
 function cat(name, color, keywords, opts = {}) {
   return {
     id: id(),
     name,
     color,
     keywords,
+    strong: (STRONG_DEFAULTS[name] || []).filter((k) => keywords.includes(k)),
     exclude: opts.exclude || [],
     fields: { subject: true, from: opts.from ?? false, body: opts.body ?? true },
     notify: opts.notify ?? false,
@@ -31,14 +46,19 @@ function defaultData() {
       syncIntervalMin: 5,
       daysBack: 30,
       retentionDays: 120,
+      lfReturnedMonths: 3, // objets trouvés : durées de conservation (Paramètres → Données)
+      lfKeptMonths: 12,
+      clientMonths: 36, // dossiers clients : délai après le dernier échange
+      autoLockMin: 5, // verrouillage après ce temps sans activité sur le PC (0 : jamais)
       cityTaxRate: 1.0,
       cityTaxAddPercent: 0,
       cashFloat: 150,
       clocks: ['Europe/Paris', 'Europe/London', 'America/New_York', 'Asia/Tokyo'],
-      sound: true,
-      uiZoom: 1,
+      sound: false, // sons désactivés par défaut (Paramètres → Général)
+      uiZoom: 0.9, // interface à 90 % par défaut
+      zoomDefault90: true,
     },
-    // L'ordre compte : la première catégorie dont un mot-clé correspond l'emporte.
+    // Classement par points (voir classifier.js) ; à égalité, la catégorie la plus haute l'emporte.
     categories: [
       cat('Annulation', '#d64545',
         ['annulation', 'annulée', 'annule', 'cancellation', 'cancelled', 'canceled', 'stornierung', 'cancelación'],
@@ -95,7 +115,7 @@ function defaultData() {
       { id: id(), question: 'Code wifi ?', answer: 'À compléter.', createdAt: now() },
     ],
     checklists: [
-      { id: id(), name: 'Ouverture (matin)', items: ['Lire le cahier de passation', 'Vérifier les mails non traités', 'Compter le fond de caisse', 'Imprimer la liste des arrivées / départs', 'Vérifier les réveils et taxis du jour'], createdAt: now() },
+      { id: id(), name: 'Ouverture (matin)', items: ['Lire le cahier de passation', 'Vérifier les mails reçus', 'Compter le fond de caisse', 'Imprimer la liste des arrivées / départs', 'Vérifier les réveils et taxis du jour'], createdAt: now() },
       { id: id(), name: 'Passation (soir)', items: ['Rédiger la note de passation', 'Mettre à jour les tâches en cours', 'Compter la caisse', 'Vérifier les arrivées tardives'], createdAt: now() },
       { id: id(), name: 'Audit de nuit', items: ['Clôture de la journée dans le logiciel hôtelier', 'Sauvegarde / impression des rapports', 'Ronde de sécurité', 'Préparer les factures des départs', 'Vérifier les no-show'], createdAt: now() },
     ],
@@ -104,4 +124,17 @@ function defaultData() {
   };
 }
 
-module.exports = { defaultData };
+// Catégories créées avant le classement par points (pas encore de liste « strong ») : on leur donne les mots forts de départ,
+// une seule fois (une liste vide, même voulue, n'est plus jamais touchée).
+function applyStrongDefaults(categories) {
+  let n = 0;
+  for (const c of categories || []) {
+    if (Array.isArray(c.strong)) continue;
+    const words = new Set((STRONG_DEFAULTS[c.name] || []).map((w) => w.toLowerCase()));
+    c.strong = (c.keywords || []).filter((k) => words.has(String(k).toLowerCase()));
+    n++;
+  }
+  return n;
+}
+
+module.exports = { defaultData, applyStrongDefaults, STRONG_DEFAULTS };

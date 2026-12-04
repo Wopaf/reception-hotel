@@ -1,7 +1,7 @@
 # Réception Hôtel
 
 Application Windows pour l'équipe de réception : suivi et classement automatique des mails,
-cahier de passation, tâches et rappels, modèles de réponses, registres (objets trouvés,
+cahier de passation, tâches et rappels, modèles de réponses, registres (objets perdus,
 bagagerie, maintenance), répertoire, infos clients, checklists, caisse et petits outils.
 
 Toutes les données restent **sur le PC** (aucun serveur, aucun abonnement).
@@ -110,8 +110,7 @@ Depuis un mail ouvert, on peut :
 
 - **Répondre** : la réponse part de l'adresse de l'hôtel, avec la signature et éventuellement
   un modèle ; elle est rangée dans les « Envoyés » de la boîte ;
-- **Archiver** : le mail quitte la boîte de réception (Gmail : « Tous les messages » ;
-  ailleurs : dossier « Archive » ou « Archives ») ;
+- **Déplacer vers** : range le mail dans une section de la page Mails (créées avec la petite roue, partagées entre les PC) ;
 - **Supprimer** : le mail est mis dans la **Corbeille** de la boîte (récupérable), après confirmation.
 
 L'application ne supprime jamais définitivement un mail.
@@ -120,7 +119,7 @@ L'application ne supprime jamais définitivement un mail.
 
 - Les données sont dans `%APPDATA%\Réception Hôtel\data.json`
   (bouton **Paramètres → Ouvrir le dossier des données**).
-- Une copie est faite automatiquement chaque jour dans le sous-dossier `sauvegardes` (30 jours conservés).
+- Une copie est faite automatiquement chaque jour dans le sous-dossier `sauvegardes` (une seule, remplacée chaque jour).
 - **Paramètres → Exporter une sauvegarde** crée une copie où vous voulez (clé USB…).
 - Les mots de passe sont chiffrés avec la protection de la session Windows : ils ne sont lisibles
   que sur ce PC et cette session.

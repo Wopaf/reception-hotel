@@ -13,23 +13,21 @@
   App.register('dashboard', {
     title: 'Tableau de bord', icon: 'layout-dashboard',
     async render(el) {
-      const [mails, notes, contacts, faq] = await Promise.all([
-        App.loadMails(), App.db.list('handover'), App.db.list('contacts'), App.db.list('faq'),
+      const [mails, notes, contacts, faq, lost, folders] = await Promise.all([
+        App.loadMails(), App.db.list('handover'), App.db.list('contacts'), App.db.list('faq'), App.db.list('lostFound'), App.call('clients:list'),
       ]);
       const now = new Date();
+      const clientsDue = App.clientsToReview(folders).length;
+      const lostDue = App.lostToReview(lost).length; // durée de conservation dépassée
       const inbox = mails.filter((m) => !m.box); // hors archives et spam
-      const todo = inbox.filter((m) => m.status === 'todo');
-      const doing = inbox.filter((m) => m.status === 'doing');
-      const notifyCats = new Set(App.categories.filter((c) => c.notify).map((c) => c.id));
-      // Mails à traiter : les catégories importantes d'abord, puis les plus récents.
-      const toShow = [...todo].sort((a, b) => (notifyCats.has(b.categoryId) - notifyCats.has(a.categoryId)) || (a.date < b.date ? 1 : -1)).slice(0, 7);
+      const toShow = [...inbox].sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 7); // les plus récents
       const unread = App.me() ? App.unreadHandover(notes) : [];
       const unreadIds = new Set(unread.map((n) => n.id));
       const lastNotes = [...notes].sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)).slice(0, 3);
 
-      // Répartition des mails non traités par catégorie (barres).
+      // Répartition des mails reçus par catégorie (barres).
       const byCat = {};
-      for (const m of [...todo, ...doing]) byCat[m.categoryId || ''] = (byCat[m.categoryId || ''] || 0) + 1;
+      for (const m of inbox) byCat[m.categoryId || ''] = (byCat[m.categoryId || ''] || 0) + 1;
       const catRows = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
       const catMax = Math.max(1, ...catRows.map((r) => r[1]));
       const catName = (id) => App.categories.find((c) => c.id === id)?.name || 'Non classé';
@@ -44,7 +42,7 @@
             </span>
             ${App.catPill(m.categoryId)}
           </button>`).join('')}</div>`
-        : `<div class="dash-empty">${App.icon('circle-check')} Tous les mails sont traités.</div>`;
+        : `<div class="dash-empty">${App.icon('mail')} Aucun mail reçu.</div>`;
       const catsBody = catRows.length ? `<div class="dash-bars">${catRows.map(([id, n]) => `
           <div class="dash-bar"><span class="ellipsis">${esc(catName(id))}</span><span class="dash-bar-track"><span style="width:${Math.round((n / catMax) * 100)}%"></span></span><b>${n}</b></div>`).join('')}</div>` : '';
 
@@ -113,9 +111,11 @@
           <!-- Passation en haut de page, sur toute la largeur : la première chose à lire en arrivant. -->
           ${panel('notebook-pen', 'Passation', `<button class="btn btn-sm" data-go="handover">Tout voir ${App.icon('arrow-right')}</button>`, notesBody, 'dash-handover')}
 
+          ${lostDue ? `<div class="dash-tip">${App.icon('history')}<span class="grow">${lostDue} objet${lostDue > 1 ? 's' : ''} trouvé${lostDue > 1 ? 's' : ''} à vérifier : la durée de conservation est dépassée.</span><button type="button" class="btn btn-sm" data-lf-due>Vérifier</button></div>` : ''}
+          ${clientsDue ? `<div class="dash-tip">${App.icon('history')}<span class="grow">${clientsDue} dossier${clientsDue > 1 ? 's' : ''} client${clientsDue > 1 ? 's' : ''} à vérifier : la durée de conservation est dépassée.</span><button type="button" class="btn btn-sm" data-cl-due>Vérifier</button></div>` : ''}
           <div class="dash-grid">
             <div class="dash-col">
-              ${panel('mail', 'Mails à traiter', `<button class="btn btn-sm" data-go="mails">Tout voir ${App.icon('arrow-right')}</button>`, mailsBody + catsBody)}
+              ${panel('mail', 'Derniers mails reçus', `<button class="btn btn-sm" data-go="mails">Tout voir ${App.icon('arrow-right')}</button>`, mailsBody + catsBody)}
             </div>
             <div class="dash-col">
               ${panel('book-user', 'Répertoire', `<button class="btn btn-sm" data-go="contacts">Tout voir ${App.icon('arrow-right')}</button>`, dirBody, 'dash-directory')}
@@ -125,6 +125,8 @@
         </div>`;
 
       el.addEventListener('click', async (e) => {
+        if (e.target.closest('[data-cl-due]')) { await App.go('clients'); App.$('#view [data-cl-review]')?.click(); return; }
+        if (e.target.closest('[data-lf-due]')) { await App.go('lostFound'); App.$('#view [data-lf-review]')?.click(); return; }
         const mail = e.target.closest('[data-mail]');
         if (mail) return App.openMail(mail.dataset.mail);
         if (e.target.closest('[data-faq-new]')) { if (await App.newFaq()) { App.toast('Info ajoutée', 'ok'); App.refresh(); } return; }
@@ -170,7 +172,7 @@
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       if (el.querySelector('.dash-tile')) throw new Error('les tuiles chiffrées sont encore affichées');
       if (!el.querySelector('.dash-handover') || el.querySelector('.dash-handover').compareDocumentPosition(el.querySelector('.dash-grid')) !== Node.DOCUMENT_POSITION_FOLLOWING) throw new Error('la passation n’est pas en haut du tableau de bord');
-      if (!el.querySelector('.dash-mail')) throw new Error('mails à traiter absents');
+      if (!el.querySelector('.dash-mail')) throw new Error('derniers mails absents');
       if (!el.querySelector('.dash-directory [data-copy-phone]')) throw new Error('les numéros du répertoire ne s’affichent pas');
       if (el.querySelector('.dash-task')) throw new Error('les tâches sont encore affichées à droite');
       const faqPanel = el.querySelector('.dash-faq-panel');

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Notification, safeStorage, shell, dialog, nativeImage, clipboard } = require('electron');
+const { app, BrowserWindow, powerMonitor, ipcMain, Notification, safeStorage, shell, dialog, nativeImage, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -6,21 +6,28 @@ const { Store } = require('./src/store');
 const { MailService, PRESETS, humanError } = require('./src/mail');
 const { detect } = require('./src/autodetect');
 const config = require('./src/config');
-const { classify } = require('./src/classifier');
+const { classify, explain, MIN_SCORE, WHERE_LABEL } = require('./src/classifier');
+const { applyStrongDefaults } = require('./src/defaults');
 const oauth = require('./src/oauth-ms');
-const { createUpdater } = require('./src/updater');
+const { createUpdater, installedNotes } = require('./src/updater');
 const outgoing = require('./src/outgoing');
 const { Clients } = require('./src/clients');
 const { htmlToRich, sanitizeMailHtml } = require('./src/richtext');
 const { MailHtmlStore } = require('./src/mailhtml');
-const { AttachmentStore, DANGEROUS } = require('./src/attachments');
-const { dueOccurrence } = require('./src/reminders');
-const { Cloud, memoryBackend } = require('./src/cloud');
+const { removeOldFiles, safeName: safeFileName } = require('./src/attachments');
+const preview = require('./src/preview');
+const { dueOccurrence, isMine } = require('./src/reminders');
+const { Pins } = require('./src/pin');
+const privacy = require('./src/privacy');
+const { Cloud, memoryBackend, SHARED_SETTINGS, OFFLINE_MSG } = require('./src/cloud');
 
 const SELFTEST = process.argv.includes('--selftest');
 // Le son des notifications peut être joué sans clic préalable dans la fenêtre.
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-let attStore = null; // pièces jointes enregistrées (dossier « mails-pj »)
+preview.registerScheme();
+const TEST_PDF = '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 200]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj\n4 0 obj<</Length 45>>stream\nBT /F1 24 Tf 40 100 Td (Facture test) Tj ET  \nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF';
+let testFile = null; // tests automatiques : pièce jointe fictive
+let lockCount = 0; // change à chaque verrouillage : une pièce jointe en cours de chargement ne s'affiche plus
 let cloud = null; // synchronisation entre PC (Firebase)
 const cloudTestBase = { password: 'secret' }; // tests automatiques : « Firebase » en mémoire
 if (SELFTEST) app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'reception-selftest-')));
@@ -35,6 +42,7 @@ let mail;
 let clients;
 let syncTimer;
 let updater;
+let pins; // codes PIN de l'équipe
 let ctxParams = null; // dernier clic droit (ce qu'il y avait sous la souris)
 
 // ---------- Chiffrement des mots de passe (DPAPI Windows via safeStorage) ----------
@@ -101,17 +109,64 @@ function contextMenu(p) {
 
 // Raccourcis : seulement ce qu'il faut (nom, pictogramme, cible), avec des longueurs raisonnables.
 // Raccourcis du menu : liens (cible) et menus (type « menu », qui regroupent des liens via « parent »).
+// Sections de la page Mails, dans l'ordre : les quatre obligatoires toujours présentes, puis celles de l'équipe.
+function cleanSections(list) {
+  const fixed = ['inbox', 'sent', 'spam', 'trash'];
+  const seen = new Set();
+  const items = (Array.isArray(list) ? list : []).filter((s) => s && !seen.has(s.id) && seen.add(s.id)).map((s) => ({
+    ...(fixed.includes(s.id) ? { id: s.id } : { id: String(s.id || ''), name: String(s.name || '').trim().slice(0, 40) }),
+    ...(/^[a-z0-9-]{1,60}$/.test(String(s.icon || '')) ? { icon: s.icon } : {}),
+  })).filter((s) => fixed.includes(s.id) || (/^sec-[\w-]{1,60}$/.test(s.id) && s.name));
+  return [...items, ...fixed.filter((id) => !seen.has(id)).map((id) => ({ id }))].slice(0, 45);
+}
 function cleanShortcuts(list) {
   const items = (Array.isArray(list) ? list : []).slice(0, 80).map((x) => ({
     id: String(x.id || '').slice(0, 40) || require('crypto').randomUUID(),
     name: String(x.name || '').trim().slice(0, 60) || (x.type === 'menu' ? 'Menu' : 'Raccourci'),
     icon: /^[a-z0-9-]{1,60}$/.test(String(x.icon || '')) ? x.icon : (x.type === 'menu' ? 'folder' : 'link'),
-    ...(x.type === 'menu' ? { type: 'menu' } : { target: String(x.target || '').trim().slice(0, 2000), parent: String(x.parent || '').slice(0, 40) }),
+    ...(x.type === 'menu' ? { type: 'menu' } : { target: String(x.target || '').trim().slice(0, 2000), parent: String(x.parent || '').slice(0, 40), fileIcon: !!x.fileIcon }),
   })).filter((x) => x.type === 'menu' || x.target);
   const menus = new Set(items.filter((x) => x.type === 'menu').map((x) => x.id));
   for (const x of items) if (x.parent !== undefined && !menus.has(x.parent)) x.parent = '';
   return items;
 }
+// Programme visé par un raccourci du menu : le .exe lui-même, ou celui d'un raccourci Windows (.lnk). Sinon null.
+function appExeOf(t) {
+  if (/\.exe$/i.test(t)) return t;
+  if (/\.lnk$/i.test(t)) {
+    try { const l = shell.readShortcutLink(t); if (/\.exe$/i.test(l.target || '')) return l.target; } catch (_) { /* raccourci illisible */ }
+  }
+  return null;
+}
+// Si ce programme est déjà ouvert avec une fenêtre : la rouvre si elle est réduite et la met au premier plan.
+// Recherche par chemin complet, puis par nom du programme (ex. le Bloc-notes de Windows 11 tourne depuis un autre dossier).
+// Renvoie true si une fenêtre a été ramenée, false sinon (le programme sera alors lancé normalement).
+function focusRunningApp(exe) {
+  if (process.platform !== 'win32') return Promise.resolve(false);
+  const script = `
+$exe = $env:RH_EXE; $name = [IO.Path]::GetFileNameWithoutExtension($exe)
+$all = Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }
+$p = $all | Where-Object { $_.Path -ieq $exe } | Select-Object -First 1
+if (-not $p) { $p = $all | Select-Object -First 1 }
+if (-not $p) { 'none'; exit }
+Add-Type -Namespace RH -Name Win -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int n);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);'
+$h = $p.MainWindowHandle
+if ([RH.Win]::IsIconic($h)) { [void][RH.Win]::ShowWindowAsync($h, 9) } else { [void][RH.Win]::ShowWindowAsync($h, 5) }
+[RH.Win]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [RH.Win]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
+[void][RH.Win]::SetForegroundWindow($h)
+'shown'`;
+  return new Promise((resolve) => {
+    const { execFile } = require('child_process');
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+      { env: { ...process.env, RH_EXE: exe }, windowsHide: true, timeout: 8000 },
+      (err, out) => resolve(!err && /shown/.test(String(out))));
+  });
+}
+
 // « www.site.fr » ou « site.fr » → https://… ; un chemin de l'ordinateur reste tel quel.
 function shortcutTarget(t) {
   t = String(t || '').trim().replace(/^"(.*)"$/, '$1');
@@ -139,6 +194,7 @@ async function checkNet() {
     netOnline = ok;
     emit('net:status', ok);
     if (ok && mail) mail.kick(); // connexion revenue : relève tout de suite
+    if (ok && cloud && cloud.configured && !cloud.live) cloud.start(); // et Firebase se reconnecte
   }
   return ok;
 }
@@ -153,8 +209,8 @@ async function moveMail(m, kind, by) {
     res = SELFTEST ? { folder: { spam: 'Spam', trash: 'Corbeille' }[kind] || 'Archives', uid: null, uidValidity: null } : await outgoing.moveTo(mail, acc, m, kind);
   } catch (err) { throw new Error(humanError(err)); }
   Object.assign(m, { box: kind, serverFolder: res.folder, serverUid: res.uid, serverUidValidity: res.uidValidity, movedAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
-  // Archivé = considéré comme traité ; spam = sort des mails à traiter.
-  if (kind !== 'trash' && m.status !== 'done') { m.status = 'done'; if (kind === 'archive' && !m.assignee) m.assignee = by || ''; }
+  if (m.section) m.section = ''; // remis plus tard : il revient dans la boîte de réception
+  if (kind === 'archive' && !m.assignee) m.assignee = by || '';
   if (kind === 'spam') clients.forget(m);
   store.save();
   return res.folder;
@@ -211,13 +267,27 @@ async function autoSpam() {
   }
 }
 
+// Dossiers clients : relit sur le serveur le texte des mails qui viennent d'y être rangés.
+function fillFolders() {
+  if (SELFTEST || !cloud?.writable) return;
+  mail.fillEntries().then((n) => { if (n) emit('clients:changed', {}); }).catch((e) => console.error('[Dossiers]', e.message));
+}
+
 function emit(event, payload) {
   if (win && !win.isDestroyed()) win.webContents.send('event', event, payload);
 }
 
+// Verrouillage automatique : PC sans activité (souris, clavier) depuis le délai réglé.
+// C'est l'activité du PC qui compte : travailler dans le logiciel de réservation ne verrouille pas l'application.
+function lockIfIdle(sec) {
+  const min = Number(store.data.settings.autoLockMin ?? 5);
+  if (min > 0 && sec >= min * 60) { emit('app:lock', {}); return true; }
+  return false;
+}
+
 function notify(title, body) {
   if (Notification.isSupported()) {
-    // Son : activé par défaut (réglage « Son des notifications »). Il est joué par l'application elle-même,
+    // Son : désactivé par défaut (réglage « Son des notifications »). Il est joué par l'application elle-même,
     // pour être entendu même si Windows coupe le son des notifications ; la notification Windows reste donc silencieuse.
     if (store.data.settings.sound !== false) emit('sound:play', {});
     const n = new Notification({ title, body, silent: true, icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png') });
@@ -232,14 +302,16 @@ function notify(title, body) {
 function checkReminders() {
   const now = Date.now();
   let fired = 0;
+  const me = store.data.settings.currentUser || '';
   for (const r of store.data.reminders || []) {
+    if (!isMine(r, me)) continue; // rappel d'une autre personne : il sonnera quand elle sera à la réception
     const occ = dueOccurrence(r, now);
     if (!occ) continue;
     if (occ.snooze) delete r.snoozeUntil; else r.firedKey = occ.key;
     r.lastFiredAt = new Date(now).toISOString();
     fired++;
     const at = new Date(occ.time).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-    notify(`Rappel — ${at}`, r.title + (r.who ? ` (pour ${r.who})` : ''));
+    notify(`Rappel — ${at}`, r.title);
     emit('reminder:due', { ...r, dueAt: occ.time });
   }
   if (!fired) return 0;
@@ -294,19 +366,32 @@ function registerIpc() {
   };
 
   handle('col:list', (name) => { assertCol(name); return store.list(name); });
-  handle('col:upsert', (name, item) => { assertCol(name); return store.upsert(name, item); });
-  handle('col:remove', (name, id) => { assertCol(name); store.remove(name, id); return true; });
-  handle('col:replace', (name, items) => { assertCol(name); store.replace(name, items); return true; });
+  handle('col:upsert', (name, item) => { assertCol(name); cloud.assertWritable(name); return store.upsert(name, item); });
+  handle('col:remove', (name, id) => { assertCol(name); cloud.assertWritable(name); store.remove(name, id); return true; });
+  handle('col:replace', (name, items) => {
+    assertCol(name); cloud.assertWritable(name); store.replace(name, items);
+    if (name === 'categories') mail.localEdit = mail.settings.catSig !== mail.catSig(); // l'application propose de relire les mails
+    return true;
+  });
 
   handle('settings:get', () => {
-    const { accounts, ...rest } = store.data.settings;
-    return { ...rest, accounts: accounts.map(publicAccount) };
+    const { accounts, staffPins, pinFails, ...rest } = store.data.settings; // les empreintes des codes restent ici
+    return { ...rest, pinNames: pins.names(), pinOld: pins.old(), accounts: accounts.map(publicAccount) };
   });
   handle('settings:set', (patch) => {
-    const { accounts, ...rest } = patch; // les comptes passent par accounts:*
+    const { accounts, staffPins, pinFails, pinNames, pinOld, catSig, ...rest } = patch; // les comptes passent par accounts:*, les codes par pin:*
+    // L'équipe est dans Firebase : modifiable seulement en ligne.
+    if (!cloud.writable && SHARED_SETTINGS.some((k) => k in rest && JSON.stringify(rest[k]) !== JSON.stringify(store.data.settings[k]))) throw new Error(OFFLINE_MSG);
     if ('shortcuts' in rest) rest.shortcuts = cleanShortcuts(rest.shortcuts);
+    if ('mailSections' in rest) rest.mailSections = cleanSections(rest.mailSections);
     if ('spamSenders' in rest) rest.spamSenders = cleanSpamList(rest.spamSenders);
     Object.assign(store.data.settings, rest);
+    if (rest.staff) { // personne retirée de l'équipe : son code et sa lecture des consignes aussi
+      for (const k of ['staffPins', 'privacyReads']) {
+        const all = store.data.settings[k];
+        if (all && Object.keys(all).some((n) => !rest.staff.includes(n))) store.data.settings[k] = Object.fromEntries(Object.entries(all).filter(([n]) => rest.staff.includes(n)));
+      }
+    }
     store.save();
     if ('syncIntervalMin' in rest) scheduleSync();
     return true;
@@ -317,14 +402,16 @@ function registerIpc() {
     from = String(from || '').trim(); to = String(to || '').trim();
     const s = store.data.settings;
     if (!from || !to || from === to) return true;
+    if (!cloud.writable) throw new Error(OFFLINE_MSG);
     if (s.staff.includes(to)) throw new Error(`« ${to} » fait déjà partie de l’équipe.`);
     s.staff = s.staff.map((n) => (n === from ? to : n));
-    for (const k of ['staffColors', 'staffThemes']) {
+    for (const k of ['staffColors', 'staffThemes', 'staffPins', 'privacyReads']) {
       if (s[k] && from in s[k]) { s[k][to] = s[k][from]; delete s[k][from]; }
     }
+    renameLocal(s, from, to);
     if (s.currentUser === from) s.currentUser = to;
     const FIELDS = ['assignee', 'author', 'doneBy', 'foundBy', 'by', 'reportedBy', 'addedBy'];
-    for (const col of ['mails', 'handover', 'tasks', 'lostFound', 'luggage', 'maintenance', 'cashCounts', 'checklistRuns']) {
+    for (const col of ['mails', 'handover', 'tasks', 'lostFound', 'luggage', 'maintenance', 'cashCounts', 'checklistRuns', 'reminders']) {
       for (const it of store.data[col] || []) {
         for (const f of FIELDS) if (it[f] === from) it[f] = to;
         if (Array.isArray(it.readBy)) it.readBy = it.readBy.map((n) => (n === from ? to : n));
@@ -332,10 +419,50 @@ function registerIpc() {
       }
     }
     for (const c of store.data.clients || []) for (const e of c.entries || []) if (e.addedBy === from) e.addedBy = to;
+    // Les rappels restent sur chaque PC : les autres PC apprennent le nouveau nom pour renommer les leurs.
+    const ren = { id: Store.newId(), from, to };
+    s.staffRenames = [...(s.staffRenames || []), ren].slice(-50);
+    s.renamesDone = [...(s.renamesDone || []), ren.id].slice(-200);
     store.save();
     return true;
   });
 
+  // ---------- Codes PIN et verrouillage ----------
+  handle('pin:check', (name, pin) => {
+    const r = pins.check(name, pin);
+    return r.ok && cloud.writable ? { ...r, renew: pins.upgrade(name, pin) } : r;
+  });
+  handle('pin:set', (name, pin, current) => { if (!cloud.writable) throw new Error(OFFLINE_MSG); return pins.set(name, pin, current); });
+  handle('pin:resetInfo', () => ({ kind: pins.resetPasswords().kind, writable: cloud.writable }));
+  handle('pin:reset', (name, password) => { if (!cloud.writable) throw new Error(OFFLINE_MSG); return pins.reset(name, password); });
+  // ---------- Confidentialité ----------
+  handle('privacy:read', (name, v) => {
+    if (!cloud.writable) throw new Error(OFFLINE_MSG);
+    store.data.settings.privacyReads = { ...(store.data.settings.privacyReads || {}), [name]: { v, at: new Date().toISOString() } };
+    store.save();
+    return true;
+  });
+  handle('privacy:find', (q, me) => privacy.find(store.data, q, me));
+  handle('privacy:export', async (q, me, keys) => {
+    const html = await privacy.exportHtml(store.data, q, me, keys, store.data.settings.hotelName, async (kind, m) => (await mail.content(kind, m.id)).text);
+    let file = path.join(app.getPath('userData'), 'export-client-test.html');
+    if (!SELFTEST) {
+      const r = await dialog.showSaveDialog(win, { title: 'Exporter les données du client', defaultPath: 'donnees-client.html', filters: [{ name: 'Page web', extensions: ['html'] }] });
+      if (r.canceled || !r.filePath) return '';
+      file = r.filePath;
+    }
+    fs.writeFileSync(file, html, 'utf8');
+    return SELFTEST ? html : file;
+  });
+  handle('privacy:erase', async (keys, by) => {
+    if (!cloud.writable) throw new Error(OFFLINE_MSG);
+    const r = await privacy.erase({ store, clients, moveMail, by }, keys);
+    emit('mails:changed', {});
+    emit('clients:changed', {});
+    return r;
+  });
+
+  handle('cloud:writable', () => cloud.writable);
   handle('accounts:save', (input) => {
     const list = store.data.settings.accounts;
     const i = list.findIndex((a) => a.id === input.id);
@@ -453,27 +580,15 @@ function registerIpc() {
   });
   // Fichiers glissés dans la fenêtre d'écriture : nom et taille.
   handle('att:stat', (paths) => (Array.isArray(paths) ? paths : []).map(String).map(fileInfo).filter(Boolean));
-  // Ouvrir une pièce jointe avec le programme habituel de Windows (lecteur PDF, visionneuse d'images…).
+  // Aperçu d'une pièce jointe : lue dans la boîte mail et affichée en mémoire, jamais enregistrée sur le PC.
   handle('att:open', async (kind, id, i, name) => {
-    const f = await mail.attachmentFile(kind, id, i, name);
-    if (DANGEROUS.test(f.name)) throw new Error(`Par sécurité, « ${f.name} » ne peut pas être ouvert directement (programme ou script). Téléchargez-le si vous êtes sûr de sa provenance.`);
-    if (SELFTEST) return f.path;
-    const err = await shell.openPath(f.path);
-    if (err) throw new Error('Impossible d’ouvrir ce fichier : ' + err);
-    return f.path;
+    if (!preview.typeOf(name)) throw new Error('Par sécurité, seuls les PDF, les images et les textes s’affichent. Ouvrez ce mail sur le site de votre messagerie pour voir les autres fichiers.');
+    const at = lockCount;
+    const f = SELFTEST && testFile ? testFile[name] : await mail.attachmentData(kind, id, i, name);
+    if (at !== lockCount) return false; // session verrouillée pendant le chargement
+    return preview.add({ name, data: f.data });
   });
-  // Télécharger (enregistrer sous…) une pièce jointe, dans « Téléchargements » par défaut.
-  handle('att:save', async (kind, id, i, name) => {
-    const f = await mail.attachmentFile(kind, id, i, name);
-    const { canceled, filePath } = SELFTEST ? { filePath: path.join(os.tmpdir(), `reception-test-${Date.now()}-${f.name}`) } : await dialog.showSaveDialog(win, {
-      title: 'Enregistrer la pièce jointe',
-      defaultPath: path.join(app.getPath('downloads'), f.name),
-    });
-    if (canceled || !filePath) return '';
-    fs.copyFileSync(f.path, filePath);
-    return filePath;
-  });
-  // Afficher le fichier téléchargé dans l'explorateur.
+  handle('preview:close', (id) => { if (!id) lockCount++; preview.close(id); return true; });
   handle('app:selftest', () => SELFTEST);
   // ---------- Synchronisation entre PC (Firebase) ----------
   handle('cloud:status', () => cloud.status());
@@ -483,15 +598,30 @@ function registerIpc() {
   // « Utiliser sans synchronisation » : ce PC seulement (on peut connecter Firebase plus tard dans Paramètres → Données).
   handle('cloud:skip', () => { store.data.settings.cloudSkipped = true; store.save(); return cloud.status(); });
   handle('reminders:check', () => checkReminders());
+  // « Tester l'alerte » : notification Windows et grande alerte, comme un vrai rappel, sans rien enregistrer.
+  handle('reminders:test', () => {
+    const at = new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+    notify(`Rappel — ${at}`, 'Test de l’alerte : tout fonctionne !');
+    emit('reminder:due', { id: 'test-alerte', test: true, title: 'Test de l’alerte : tout fonctionne !', notes: 'Voici à quoi ressemble un rappel quand son heure arrive. Cliquez sur un bouton pour fermer.', dueAt: Date.now() });
+    if (win && !win.isDestroyed()) win.flashFrame(true);
+    return true;
+  });
   handle('app:version', () => app.getVersion());
-  handle('att:reveal', (p) => { if (p && fs.existsSync(p)) shell.showItemInFolder(p); return true; });
 
   handle('mail:list', () => store.data.mails.map(({ text, rich, ...m }) => m));
   handle('sent:list', () => (store.data.sent || []).map(({ text, rich, ...m }) => m));
   handle('sent:get', (id) => (store.data.sent || []).find((x) => x.id === id) || null);
   handle('mail:get', (id) => store.data.mails.find((m) => m.id === id) || null);
+  // Mail complet, pour citer son texte dans une réponse.
+  handle('mail:full', async (id) => {
+    const m = store.data.mails.find((x) => x.id === id);
+    return m && { ...m, text: m.light ? (await mail.content('mail', id)).text : m.text };
+  });
   // Version HTML d'origine (affichage fidèle). null si le mail n'en a pas ou si le serveur est injoignable.
+  // Mail dont le contenu n'est pas sur le PC : { html, text, rich } ou { error }.
   handle('mail:html', async (kind, id) => {
+    const light = kind !== 'entry' && mail.listOf(kind).find((x) => x.id === id)?.light;
+    if (light) try { return await mail.content(kind, id); } catch (err) { return { error: err.message }; }
     try { return kind === 'entry' ? await mail.entryHtml(id) : await mail.htmlOf(kind === 'sent' ? 'sent' : 'mail', id); } catch (err) { console.error('[HTML]', err.message); return null; }
   });
   // Télécharger un mail en PDF : en-tête (objet, de, à, date) puis le contenu avec sa mise en forme d'origine.
@@ -499,11 +629,10 @@ function registerIpc() {
   handle('mail:pdf', async (id, opts = {}) => {
     const m = store.data.mails.find((x) => x.id === id);
     if (!m) throw new Error('Mail introuvable.');
-    let html = null;
-    try { html = await mail.htmlOf('mail', id); } catch (_) { /* hors connexion : version texte */ }
+    const { html, text } = await mail.content('mail', id);
     const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     const date = new Date(m.date).toLocaleString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-    const body = html || `<div style="white-space:pre-wrap">${esc(m.text || m.snippet || '')}</div>`;
+    const body = html || `<div style="white-space:pre-wrap">${esc(text || m.snippet || '')}</div>`;
     const page = `<!doctype html><html><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: https: http:; style-src 'unsafe-inline'; font-src data: https:">
       <style>
@@ -543,16 +672,17 @@ function registerIpc() {
     }
     return filePath;
   });
-  handle('mail:update', (id, patch) => {
+  handle('mail:update', async (id, patch) => {
     const m = store.data.mails.find((x) => x.id === id);
     if (!m) return null;
-    const allowed = ['status', 'assignee', 'note', 'categoryId'];
+    const text = patch.resetCategory && m.light ? (await mail.content('mail', id)).text : m.text;
+    const allowed = ['section', 'assignee', 'note', 'categoryId'];
     for (const k of allowed) if (k in patch) m[k] = patch[k];
     if ('categoryId' in patch) { m.manual = true; m.matched = null; }
-    if (patch.resetCategory) { m.manual = false; Object.assign(m, classify(m, store.data.categories)); }
+    if (patch.resetCategory) { m.manual = false; Object.assign(m, classify({ ...m, text }, store.data.categories)); }
     m.updatedAt = new Date().toISOString();
     store.save();
-    const { text, rich, ...rest } = m;
+    const { text: _t, rich, ...rest } = m;
     return rest;
   });
   // ---------- Actions qui modifient la boîte mail ----------
@@ -581,7 +711,7 @@ function registerIpc() {
       throw new Error('Envoi impossible : ' + humanError(err));
     }
     m.replied = { at: new Date().toISOString(), by: draft.by || '' };
-    if (draft.markDone) { m.status = 'done'; m.assignee = m.assignee || draft.by || ''; }
+    m.assignee = m.assignee || draft.by || ''; // celui qui répond prend le mail en charge
     m.updatedAt = new Date().toISOString();
     store.save();
     // Relève quelques secondes plus tard pour faire apparaître la réponse dans « Envoyés ».
@@ -615,8 +745,8 @@ function registerIpc() {
     }
     // Dans le dossier, le mail garde sa mise en forme (gras, italique, liens…).
     if (draft.clientId) {
-      const att = files.length ? attStore.saveFiles(files) : { key: '', meta: [] };
-      clients.addSent(draft.clientId, { ...draft, messageId, rich: draft.html ? htmlToRich(sanitizeMailHtml(draft.html)) : '', attKey: att.key, attMeta: att.meta });
+      const attMeta = files.map((f) => ({ name: safeFileName(path.basename(f)), size: fileInfo(f)?.size || 0, type: '' })); // le fichier n'est pas copié
+      clients.addSent(draft.clientId, { ...draft, messageId, rich: draft.html ? htmlToRich(sanitizeMailHtml(draft.html)) : '', attMeta });
     }
     return true;
   });
@@ -657,7 +787,7 @@ function registerIpc() {
     const wasSpam = m.box === 'spam';
     for (const k of ['box', 'serverFolder', 'serverUid', 'serverUidValidity', 'movedAt', 'autoSpam']) delete m[k];
     // « Ce n'est pas un spam » : l'expéditeur sort de la liste des indésirables.
-    if (wasSpam) { m.status = 'todo'; unblockSender(m.from); clients.update(); }
+    if (wasSpam) { unblockSender(m.from); clients.update(); fillFolders(); }
     m.updatedAt = new Date().toISOString();
     store.save();
     // La relève suivante retrouve le mail dans la boîte de réception (même Message-ID) et met à jour son numéro.
@@ -669,17 +799,32 @@ function registerIpc() {
   handle('clients:list', () => clients.summaries());
   handle('clients:byEmail', (email) => { const c = clients.findByEmail(email); return c ? { id: c.id, name: c.name } : null; });
   handle('clients:get', (id) => clients.get(id));
-  handle('clients:save', (input) => { const { entries, ...c } = clients.save(input); return c; });
-  handle('clients:remove', (id) => clients.remove(id));
-  handle('clients:addEntry', (id, input) => clients.addEntry(id, input));
-  handle('clients:removeEntry', (id, entryId) => clients.removeEntry(id, entryId));
-  handle('clients:entryNote', (id, entryId, text, by) => clients.setEntryNote(id, entryId, text, by));
+  handle('clients:save', (input) => { cloud.assertWritable('clients');  const { entries, ...c } = clients.save(input); fillFolders(); return c; });
+  handle('clients:pin', (id, pinned) => { cloud.assertWritable('clients'); return clients.setPinned(id, pinned); });
+  handle('clients:keep', (id, until) => { cloud.assertWritable('clients'); return clients.keep(id, until); });
+  handle('clients:remove', (id) => { cloud.assertWritable('clients'); return clients.remove(id); });
+  handle('clients:addEntry', (id, input) => { cloud.assertWritable('clients'); const e = clients.addEntry(id, input); fillFolders(); return e; });
+  handle('clients:removeEntry', (id, entryId) => { cloud.assertWritable('clients'); return clients.removeEntry(id, entryId); });
+  handle('clients:entryNote', (id, entryId, text, by) => { cloud.assertWritable('clients'); return clients.setEntryNote(id, entryId, text, by); });
   handle('mail:reclassify', () => mail.reclassify());
+  handle('mail:reclassPending', () => !!mail.settings.catSig && mail.settings.catSig !== mail.catSig());
   handle('mail:syncing', () => mail.running);
+  // Classement par points : la catégorie choisie et le score de chacune (outil de test, « Pourquoi cette catégorie ? »).
+  const ranking = (m) => {
+    const list = explain(m, store.data.categories).map((x) => ({
+      name: x.name, color: x.color, score: x.score,
+      hits: x.hits.map((h) => ({ word: h.word, strong: h.strong, where: WHERE_LABEL[h.where], points: h.points })),
+    }));
+    return { list, min: MIN_SCORE };
+  };
   handle('classify:test', (sample) => {
     const r = classify(sample, store.data.categories);
     const cat = store.data.categories.find((c) => c.id === r.categoryId);
-    return { category: cat ? cat.name : null, matched: r.matched };
+    return { category: cat ? cat.name : null, matched: r.matched, ...ranking(sample) };
+  });
+  handle('classify:explain', async (id) => {
+    const m = store.data.mails.find((x) => x.id === id);
+    return m ? ranking(m.light ? { ...m, text: (await mail.content('mail', id)).text } : m) : { list: [], min: MIN_SCORE };
   });
 
   handle('rates:get', async () => {
@@ -695,6 +840,7 @@ function registerIpc() {
 
   // ---------- Mises à jour ----------
   handle('update:get', () => updater.state());
+  handle('update:notes', () => installedNotes());
   handle('update:check', () => updater.check());
   handle('update:install', () => { store.flush(); updater.install(); return true; });
   // « Quoi de neuf » : notes de la version qui vient d'être installée (une seule fois).
@@ -709,26 +855,42 @@ function registerIpc() {
   });
   if (SELFTEST) {
     // Tests : simule une coupure / le retour de la connexion internet.
+    handle('test:idle', (sec) => lockIfIdle(sec));
+    handle('test:oldClient', (id, at) => { Object.assign(clients.get(id), { createdAt: at, lastAt: at }); store.save(); });
     handle('test:net', (ok) => { netOnline = !!ok; emit('net:status', netOnline); return true; });
     // Tests : vrai clic droit à un endroit de la fenêtre, et lecture du presse-papiers.
-    handle('test:rightclick', (x, y) => {
+    handle('test:rightclick', (x, y, button = 'right') => {
       const z = win.webContents.getZoomFactor();
-      const pos = { x: Math.round(x * z), y: Math.round(y * z), button: 'right', clickCount: 1 };
+      const pos = { x: Math.round(x * z), y: Math.round(y * z), button, clickCount: 1 };
       win.webContents.sendInputEvent({ type: 'mouseDown', ...pos });
       win.webContents.sendInputEvent({ type: 'mouseUp', ...pos });
       return true;
     });
     handle('test:clipboard', () => clipboard.readText());
     // Simule une modification faite sur un autre PC (écrite directement dans la base de test).
+    handle('test:cloudOnline', (ok) => { cloud.online = !!ok; cloud.emitStatus(); return true; });
     handle('test:cloudRemote', (col, item) => memoryBackend(cloudTestBase).write(`rh/c/${col}/${encodeURIComponent(item.id)}`, { d: JSON.stringify(item) }));
     handle('test:attachment', (id) => {
       const m = store.data.mails.find((x) => x.id === id);
-      const f = path.join(os.tmpdir(), 'Facture test.pdf');
-      fs.writeFileSync(f, '%PDF-1.4 test');
-      const { key, meta } = attStore.saveFiles([f]);
-      Object.assign(m, { attKey: key, attMeta: meta, attachments: meta.map((a) => a.name) });
+      const attMeta = [{ name: 'Facture test.pdf', size: 1200, type: 'application/pdf' }, { name: 'macro.docm', size: 900, type: '' }, { name: 'photo.png', size: 900, type: '' }, { name: 'note.txt', size: 9, type: '' }];
+      Object.assign(m, { attMeta, attachments: attMeta.map((a) => a.name) });
+      const bmp = nativeImage.createFromPath(path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png')).toPNG();
+      testFile = { 'Facture test.pdf': { data: process.env.SELFTEST_PDF ? fs.readFileSync(process.env.SELFTEST_PDF) : Buffer.from(TEST_PDF) }, 'photo.png': { data: bmp }, 'note.txt': { data: Buffer.from('Arrivée à 18 h', 'latin1') } };
       store.save();
-      return meta;
+      return attMeta;
+    });
+    // Cadre de l'aperçu : ce qu'il contient et ce qu'il peut atteindre.
+    handle('test:preview', async () => {
+      const f = win.webContents.mainFrame.framesInSubtree.find((x) => /^apercu:/.test(x.url));
+      if (!f) return { count: preview.count() };
+      const r = await f.executeJavaScript(`(async () => {
+        const no = async (fn) => { try { await fn(); return false; } catch (_) { return true; } };
+        return {
+          canvas: !!document.querySelector('canvas'), img: document.querySelector('img')?.naturalWidth || 0, text: document.querySelector('pre')?.textContent || '',
+          noNet: await no(() => fetch('https://example.com')), noApp: await no(() => parent.document.body), api: typeof window.api + typeof require,
+        };
+      })()`);
+      return { ...r, count: preview.count(), process: f.processId !== win.webContents.mainFrame.processId, saved: fs.existsSync(path.join(app.getPath('userData'), 'mails-pj')) };
     });
     handle('test:autospam', async () => { for (const m of store.data.mails) delete m.spamChecked; await autoSpam(); return true; });
     handle('update:simulate', () => emit('update:state', {
@@ -794,6 +956,9 @@ function registerIpc() {
     const t = shortcutTarget(sc.target);
     if (/^(https?:|mailto:)/i.test(t)) { await shell.openExternal(t); return true; }
     if (!fs.existsSync(t)) throw new Error(`Introuvable sur cet ordinateur : ${t}`);
+    // Application déjà ouverte : sa fenêtre revient au premier plan au lieu d'en lancer une autre.
+    const exe = appExeOf(t);
+    if (exe && (await focusRunningApp(exe))) return true;
     const err = await shell.openPath(t);
     if (err) throw new Error(`Impossible d'ouvrir « ${sc.name} » : ${err}`);
     return true;
@@ -801,9 +966,71 @@ function registerIpc() {
   handle('shortcut:pick', async (kind) => {
     const res = await dialog.showOpenDialog(win, kind === 'folder'
       ? { title: 'Choisir un dossier', properties: ['openDirectory'] }
+      : kind === 'file'
+      ? { title: 'Choisir un fichier', properties: ['openFile'], defaultPath: app.getPath('documents') }
       : { title: 'Choisir une application ou un fichier', properties: ['openFile'], defaultPath: process.env.ProgramFiles || undefined,
         filters: [{ name: 'Applications et raccourcis', extensions: ['exe', 'lnk', 'url', 'bat', 'cmd', 'appref-ms'] }, { name: 'Tous les fichiers', extensions: ['*'] }] });
     return res.canceled ? '' : res.filePaths[0] || '';
+  });
+  // Applications installées sur ce PC : celles du menu Démarrer de Windows (pour tous les utilisateurs et pour celui-ci).
+  // Les désinstalleurs, aides et fichiers « Lisez-moi » sont écartés ; un même nom n'apparaît qu'une fois.
+  let appsCache = null;
+  handle('apps:list', async (refresh) => {
+    if (appsCache && !refresh) return appsCache;
+    const roots = [
+      path.join(process.env.ProgramData || 'C:\\ProgramData', 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+      path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs'),
+    ];
+    const SKIP = /(uninstall|d[ée]sinstall|remove|readme|lisez|help|aide|manual|manuel|documentation|license|licence|release notes|website|site web|support|faq)/i;
+    const found = new Map();
+    const walk = async (dir, depth) => {
+      let list = [];
+      try { list = await fs.promises.readdir(dir, { withFileTypes: true }); } catch (_) { return; }
+      for (const d of list) {
+        const p = path.join(dir, d.name);
+        if (d.isDirectory()) { if (depth < 4) await walk(p, depth + 1); continue; }
+        if (!/\.(lnk|url|appref-ms)$/i.test(d.name)) continue;
+        const name = d.name.replace(/\.(lnk|url|appref-ms)$/i, '').trim();
+        if (!name || SKIP.test(name)) continue;
+        const key = name.toLowerCase();
+        if (!found.has(key)) found.set(key, { name, path: p, folder: path.relative(roots.find((r) => p.startsWith(r)) || dir, dir) });
+      }
+    };
+    for (const r of roots) await walk(r, 0);
+    appsCache = [...found.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr', { sensitivity: 'base' }));
+    return appsCache;
+  });
+  // Icône Windows d'une application, d'un fichier ou d'un dossier (raccourcis du menu) ; null pour un site web.
+  // Pour un raccourci Windows (.lnk), l'icône de l'application visée, sans la petite flèche.
+  handle('shortcut:icon', async (target) => {
+    let t = shortcutTarget(target);
+    if (!t || /^(https?:|mailto:)/i.test(t) || !fs.existsSync(t)) return null;
+    // Chemins écrits avec des variables Windows (%ProgramFiles%\…, %SystemRoot%\…) : remplacées par leur valeur.
+    const expand = (p) => String(p || '').replace(/%([^%]+)%/g, (all, v) => process.env[v] ?? process.env[v.toUpperCase()] ?? all);
+    // Où chercher l'image, dans l'ordre : l'icône choisie pour le raccourci, puis le programme visé, puis le fichier lui-même.
+    const sources = [];
+    if (/\.lnk$/i.test(t)) {
+      try {
+        const l = shell.readShortcutLink(t);
+        sources.push(expand(l.icon), expand(l.target));
+      } catch (_) { /* raccourci illisible : icône du .lnk */ }
+    } else if (/\.url$/i.test(t)) {
+      // Raccourci Internet (jeux Steam, sites…) : l'icône indiquée dans le fichier (ligne « IconFile= »).
+      try {
+        const m = fs.readFileSync(t, 'utf8').match(/^IconFile=(.+)$/im);
+        if (m) sources.push(expand(m[1].trim()));
+      } catch (_) { /* icône du .url */ }
+    }
+    sources.push(t);
+    for (const src of sources) {
+      if (!src || !fs.existsSync(src)) continue;
+      try {
+        // Fichier .ico (ou image) : lu tel quel ; sinon l'icône que Windows affiche pour ce fichier.
+        const img = /\.(ico|png)$/i.test(src) ? nativeImage.createFromPath(src) : await app.getFileIcon(src, { size: 'large' });
+        if (!img.isEmpty()) return img.resize({ width: 48, height: 48, quality: 'best' }).toDataURL();
+      } catch (_) { /* source suivante */ }
+    }
+    return null;
   });
   handle('net:status', () => netOnline);
   handle('net:check', () => (SELFTEST ? netOnline : checkNet()));
@@ -831,6 +1058,7 @@ function bannerPath(kind = 'footer') {
   return path.join(app.getPath('userData'), kind === 'header' ? 'entete.png' : 'banniere.png');
 }
 
+const DEFAULT_ZOOM = 0.9; // taille de l'interface par défaut : 90 %
 function setZoom(factor) {
   const f = Math.round(Math.min(1.2, Math.max(0.8, Number(factor) || 1)) * 10) / 10;
   store.data.settings.uiZoom = f;
@@ -849,7 +1077,7 @@ function createWindow() {
     minHeight: 650,
     title: 'Réception Hôtel',
     icon: path.join(__dirname, 'assets', 'logo_noir_fond_blanc.png'),
-    backgroundColor: '#f4f6f9',
+    backgroundColor: '#3a3833', // même couleur que l'écran de connexion : pas de flash à l'ouverture
     autoHideMenuBar: true,
     show: !SELFTEST || !!process.env.SELFTEST_SHOTS,
     webPreferences: {
@@ -865,6 +1093,8 @@ function createWindow() {
     return { action: 'deny' };
   });
   win.webContents.on('will-navigate', (e) => e.preventDefault());
+  // Cadres (mail affiché, pièce jointe) : ils ne peuvent pas aller ailleurs.
+  win.webContents.on('will-frame-navigate', (e) => { if (!/^(apercu:\/\/lecteur\/|about:)/.test(e.url)) e.preventDefault(); });
   win.webContents.on('context-menu', (_e, p) => contextMenu(p));
 
   if (SELFTEST) {
@@ -889,40 +1119,88 @@ function createWindow() {
   }
 
   // Taille de l'interface : réglage mémorisé, et raccourcis Ctrl + / Ctrl − / Ctrl 0.
-  win.webContents.on('did-finish-load', () => setZoom(Number(store.data.settings.uiZoom) || 1)); // ramène les anciennes tailles (ex. « Énorme ») dans les limites
+  // Taille par défaut : 90 %. Passage unique des installations restées à 100 % (taille par défaut d'avant) ;
+  // ensuite, le choix fait dans les réglages est respecté.
+  if (!store.data.settings.zoomDefault90) {
+    if (Number(store.data.settings.uiZoom || 1) === 1) store.data.settings.uiZoom = DEFAULT_ZOOM;
+    store.data.settings.zoomDefault90 = true;
+    store.save();
+  }
+  // Sons désactivés par défaut : passage unique des installations où ils étaient activés d'office ; ensuite, le choix fait dans les réglages est respecté.
+  if (!store.data.settings.soundDefaultOff) {
+    store.data.settings.sound = false;
+    store.data.settings.soundDefaultOff = true;
+    store.save();
+  }
+  win.webContents.on('did-finish-load', () => setZoom(Number(store.data.settings.uiZoom) || DEFAULT_ZOOM)); // ramène les anciennes tailles (ex. « Énorme ») dans les limites
   win.webContents.on('before-input-event', (e, input) => {
     if (!input.control || input.type !== 'keyDown') return;
-    const cur = Number(store.data.settings.uiZoom) || 1;
+    const cur = Number(store.data.settings.uiZoom) || DEFAULT_ZOOM;
     if (['+', '=', 'Add'].includes(input.key)) { e.preventDefault(); setZoom(cur + 0.1); }
     else if (['-', 'Subtract'].includes(input.key)) { e.preventDefault(); setZoom(cur - 0.1); }
-    else if (input.key === '0') { e.preventDefault(); setZoom(1); }
+    else if (input.key === '0') { e.preventDefault(); setZoom(DEFAULT_ZOOM); }
   });
 
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
+// Une seule fenêtre à la fois : deux applications ouvertes s'effaceraient mutuellement leurs données.
+const single = SELFTEST || app.requestSingleInstanceLock();
+if (!single) app.quit();
+let relaunching = false;
+app.on('second-instance', () => {
+  if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return; }
+  // Rouverte pendant qu'elle se ferme (derniers envois vers Firebase) : elle redémarre dès que la fermeture est finie.
+  if (win && !relaunching) { relaunching = true; app.relaunch(); }
+});
+
+// Un membre renommé sur un autre PC : ses rappels, qui sont sur ce PC, suivent.
+// Réglages gardés sur ce PC pour chaque personne : ils suivent son nouveau nom (sans écraser ceux d'un nom déjà présent).
+function renameLocal(s, from, to) {
+  for (const k of ['mailFilters', 'toolNotes', 'toolWins']) {
+    if (s[k] && from in s[k] && !(to in s[k])) { s[k][to] = s[k][from]; delete s[k][from]; }
+  }
+}
+function applyRenames() {
+  const s = store.data.settings;
+  const done = new Set(s.renamesDone || []);
+  for (const { id, from, to } of s.staffRenames || []) {
+    if (done.has(id)) continue;
+    for (const x of store.data.reminders || []) for (const f of ['by', 'who', 'doneBy']) if (x[f] === from) x[f] = to;
+    for (const f of ['currentUser', 'lastUser']) if (s[f] === from) s[f] = to;
+    renameLocal(s, from, to);
+    done.add(id);
+  }
+  s.renamesDone = [...done].slice(-200);
+}
+
 app.whenReady().then(() => {
+  if (!single) return;
   store = new Store(app.getPath('userData'));
+  if (applyStrongDefaults(store.data.categories)) store.save(); // classement par points : mots forts des catégories existantes
   clients = new Clients(store);
-  attStore = new AttachmentStore(app.getPath('userData'));
-  mail = new MailService({ store, secrets, emit, notify, html: new MailHtmlStore(app.getPath('userData')), att: attStore, afterSync: () => {
+  removeOldFiles(app.getPath('userData'));
+  preview.serve();
+  mail = new MailService({ store, secrets, emit, notify, html: new MailHtmlStore(app.getPath('userData')), afterSync: () => {
     if (cloud && cloud.applyPending()) emit('mails:changed', {}); // suivi partagé reçu avant que ce PC ait relevé le mail
     if (clients.update()) emit('clients:changed', {});
+    fillFolders();
     autoSpam();
   } });
+  if (!SELFTEST && !mail.settings.catSig) { mail.settings.catSig = mail.catSig(); store.save(); }
   // Synchronisation entre plusieurs PC : chaque enregistrement envoie ce qui a changé ; ce qui arrive d'un autre PC est appliqué ici.
   cloud = new Cloud({
-    store, secrets, emit, dir: app.getPath('userData'), bannerPath,
+    store, secrets, emit, dir: app.getPath('userData'),
     backendFactory: SELFTEST ? () => memoryBackend(cloudTestBase) : undefined, // tests : base en mémoire
     onRemote: (cols) => {
-      if (cols.includes('settings')) { scheduleSync(); if (!SELFTEST) mail.watchAll(); }
-      if (cols.includes('categories')) mail.reclassify();
+      if (cols.includes('settings')) { applyRenames(); store.save(); }
+      if (cols.includes('categories')) mail.reclassifySoon(); // mots-clés changés sur un autre PC : les mails sont relus
       if (cols.includes('mailstate') || cols.includes('categories')) emit('mails:changed', {});
       if (cols.includes('clients')) emit('clients:changed', {});
-      if (cols.includes('reminders')) emit('reminders:changed', {});
     },
   });
   store.onSave = () => { if (!cloud.applying) cloud.scheduleOut(); };
+  store.onDelete = (name, id) => cloud.markDeleted(name, id);
   mail.isBlocked = isBlocked;
   if (SELFTEST) {
     require('./src/demo').seedDemo(store).forEach((l) => console.log('[classement] ' + l));
@@ -934,6 +1212,11 @@ app.whenReady().then(() => {
   // Dossiers clients : retire une fois ceux créés automatiquement par l'ancienne version, puis range les mails.
   try { clients.removeOldAuto(); clients.update(); } catch (err) { console.error('[Dossiers]', err); }
   updater = createUpdater({ emit, store });
+  pins = new Pins({ store, resetPasswords: () => {
+    if (cloud.configured) return { kind: 'cloud', list: [secrets.decrypt(cloud.cfg.passEnc)].filter(Boolean) };
+    const list = store.data.settings.accounts.map((a) => secrets.decrypt(a.passwordEnc)).filter(Boolean);
+    return { kind: list.length ? 'mail' : 'none', list };
+  } });
   registerIpc();
   createWindow();
   if (!SELFTEST) {
@@ -943,10 +1226,35 @@ app.whenReady().then(() => {
     checkNet();
     setInterval(checkNet, 15000); // connexion internet : vérifiée toutes les 15 secondes
     setInterval(checkReminders, 15000); // rappels
+    setInterval(() => lockIfIdle(powerMonitor.getSystemIdleTime()), 10000);
+    for (const ev of ['lock-screen', 'suspend']) powerMonitor.on(ev, () => emit('app:lock', {})); // Windows + L, mise en veille
     setTimeout(checkReminders, 4000);
     cloud.start(); // synchronisation entre PC (si Firebase est configuré)
+    if (store.recovered) {
+      dialog.showMessageBox(win, {
+        type: 'warning', title: 'Réception Hôtel', buttons: ['OK'],
+        message: 'Le fichier de données de ce PC était absent ou abîmé.',
+        detail: (store.recovered === 'vide' ? 'Aucune sauvegarde lisible n’a été trouvée sur ce PC.' : `La sauvegarde du ${store.recovered.split('-').reverse().join('/')} a été reprise.`)
+          + (cloud.configured ? ' Les données partagées sont retéléchargées depuis Firebase.' : ''),
+      }).catch(() => {});
+    }
   }
 });
 
-app.on('before-quit', () => { if (store) store.flush(); if (cloud) { cloud.syncOut(); cloud.flushState(); } if (mail) mail.unwatchAll(); });
+let drained = false;
+app.on('before-quit', (e) => {
+  if (!store) return;
+  store.flush();
+  if (cloud && !drained && !SELFTEST) {
+    cloud.syncOut();
+    if (cloud.busy) { // derniers envois vers Firebase (3 secondes au plus), puis fermeture
+      e.preventDefault();
+      cloud.drain().finally(() => { drained = true; app.quit(); });
+      return;
+    }
+  }
+  if (cloud) cloud.flushState();
+  if (mail) { mail.unwatchAll(); mail.closeSession(); }
+  preview.close();
+});
 app.on('window-all-closed', () => app.quit());

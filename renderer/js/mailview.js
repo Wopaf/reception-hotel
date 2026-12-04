@@ -80,6 +80,18 @@
     let html = cache.get(key);
     if (html === undefined) {
       try { html = await App.call('mail:html', kind, id); } catch (_) { html = null; }
+      // Contenu lu sur le serveur (il n'est pas gardé sur le PC) : version HTML, sinon texte, sinon la raison de l'échec.
+      if (html && typeof html === 'object') {
+        if (!box.isConnected) return;
+        if (html.error) {
+          box.classList.remove('is-loading');
+          box.innerHTML = `<div class="mail-fail">${App.icon('wifi-off')}<b>Le contenu de ce mail n’a pas pu être chargé.</b><span>${App.esc(html.error)}</span><button type="button" class="btn btn-sm">Réessayer</button></div>`;
+          box.querySelector('button').addEventListener('click', () => { box.innerHTML = text; delete box.dataset.hydrated; hydrate(box); });
+          return;
+        }
+        if (!html.html) { box.classList.remove('is-loading'); box.innerHTML = App.mailBodyHtml(html); return; }
+        html = html.html;
+      }
       if (html) cache.set(key, html);
     }
     if (!box.isConnected) return;

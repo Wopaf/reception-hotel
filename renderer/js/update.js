@@ -2,6 +2,7 @@
 (function () {
   const { esc } = App;
   App.update = { status: 'idle' };
+  let installedNotes = ''; // notes de la version installée (Paramètres → Mises à jour)
   let liveModal = null; // fonction de rafraîchissement de la fenêtre ouverte
 
   // Ne garde que la mise en forme simple des notes de version (titres, listes, gras…).
@@ -118,16 +119,25 @@
       <div class="card">
         <div class="card-head"><h2>${App.icon('download')} Mises à jour</h2>
           <div class="row">
-            ${s.version && ['downloading', 'ready'].includes(s.status) ? `<button class="btn btn-primary" data-upd-show>${App.icon('sparkles')} Voir les nouveautés</button>` : ''}
-            <button class="btn" data-upd-check ${s.status === 'dev' || s.status === 'checking' ? 'disabled' : ''}>${App.icon('rotate-cw')} Rechercher une mise à jour</button>
+            ${s.version && ['downloading', 'ready'].includes(s.status) ? `<button class="btn ${s.status === 'ready' ? '' : 'btn-primary'}" data-upd-show>${App.icon('sparkles')} Voir les nouveautés</button>` : ''}
+            ${s.status === 'ready' ? `<button class="btn btn-primary" data-upd-install>${App.icon('download')} Installer et redémarrer</button>` : ''}
+            ${s.status === 'ready' ? '' : `<button class="btn" data-upd-check ${s.status === 'dev' || s.status === 'checking' ? 'disabled' : ''}>${App.icon('rotate-cw')} Rechercher une mise à jour</button>`}
           </div>
         </div>
         <div>Version installée : <b>${esc(s.current || '')}</b></div>
         <div class="small ${s.status === 'error' ? '' : 'muted'}" style="margin-top:4px;${s.status === 'error' ? 'color:var(--danger)' : ''}">${line}</div>
+        <h3 style="margin:20px 0 8px">Dernière mise à jour installée</h3>
+        ${notesHtml(installedNotes)}
       </div>`;
   };
   App.bindUpdateCard = (el) => {
+    if (!el.dataset.links) { el.dataset.links = '1'; bindLinks(el); } // le bloc est redessiné : un seul écouteur
     el.querySelector('[data-upd-show]')?.addEventListener('click', App.showUpdate);
+    el.querySelector('[data-upd-install]')?.addEventListener('click', async (e) => {
+      e.currentTarget.disabled = true;
+      App.toast('Installation de la mise à jour…', 'ok');
+      await App.call('update:install');
+    });
     el.querySelector('[data-upd-check]')?.addEventListener('click', async () => {
       const s = await App.call('update:check');
       if (s.status === 'none') App.toast('L\'application est à jour', 'ok');
@@ -139,25 +149,40 @@
   App.extraSelftests.push(['mise à jour', async () => {
     const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     await App.openSettings('updates');
+    if (!App.$('#view [data-upd-card] .release-notes li')) throw new Error('notes de la version installée absentes des paramètres');
+    console.log('SHOT update-installed');
+    await wait(400);
     await App.call('update:simulate');
     await wait(200);
     if (App.$('#update-btn').hidden) throw new Error('pastille de mise à jour non affichée');
-    if (App.$('#count-settings').textContent !== '1') throw new Error('badge Paramètres absent');
+    // Menu compact (replié) : le picto reste visible dans le bouton.
+    const side = App.$('.sidebar');
+    const wasOpen = side.classList.contains('open');
+    side.classList.remove('open');
+    await wait(300);
+    const b = App.$('#update-btn').getBoundingClientRect();
+    const ic = App.$('#update-btn svg')?.getBoundingClientRect();
+    if (!ic || ic.width < 8 || ic.left < b.left || ic.right > b.right) throw new Error('picto de mise à jour invisible en mode compact');
+    console.log('SHOT update-compact');
+    await wait(300);
+    if (wasOpen) side.classList.add('open');
     App.$('#update-btn').click();
     await wait(200);
-    const notes = App.$('.release-notes');
+    const notes = App.$('.modal .release-notes');
     if (!notes || !notes.querySelector('li strong')) throw new Error('notes de version non affichées');
     if (notes.querySelector('script,img,[onclick],[href]')) throw new Error('notes non filtrées : ' + notes.innerHTML);
     if (App.$('.modal [type=submit]').disabled) throw new Error('bouton Installer désactivé');
     console.log('SHOT update-modal');
     await wait(400);
     App.$('.modal [data-close]').click();
+    if (!App.$('#view [data-upd-install]')) throw new Error('bouton « Installer et redémarrer » absent des paramètres');
     console.log('SHOT update-settings');
     await wait(400);
   }]);
 
   App.initUpdates = async () => {
     App.$('#update-btn').addEventListener('click', App.showUpdate);
+    installedNotes = await App.call('update:notes').catch(() => '');
     App.applyUpdateState(await App.call('update:get'));
     const p = await App.call('update:whatsnew');
     if (p) App.showWhatsNew(p);

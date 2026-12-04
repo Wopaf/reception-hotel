@@ -82,8 +82,44 @@ function htmlToRich(html) {
 }
 
 // HTML écrit dans l'éditeur de l'application → HTML de mail sûr : seulement texte, retours à la ligne,
-// gras, italique, souligné, barré, listes et liens (http, https, mailto).
+// gras, italique, souligné, barré, police, taille, couleurs, alignement, listes, retraits, citations,
+// lignes de séparation et liens (http, https, mailto).
 const MAIL_TAGS = { b: 'b', strong: 'b', i: 'i', em: 'i', u: 'u', s: 's', strike: 's', del: 's', ul: 'ul', ol: 'ol', li: 'li', div: 'div', p: 'div' };
+// Polices et tailles autorisées (choisies dans la barre d'outils) : polices présentes chez presque tous les destinataires.
+const MAIL_FONTS = {
+  arial: 'Arial,Helvetica,sans-serif', calibri: 'Calibri,Carlito,sans-serif', georgia: 'Georgia,serif',
+  'times new roman': '"Times New Roman",Times,serif', verdana: 'Verdana,Geneva,sans-serif', tahoma: 'Tahoma,Geneva,sans-serif',
+  'trebuchet ms': '"Trebuchet MS",Helvetica,sans-serif', 'courier new': '"Courier New",Courier,monospace',
+};
+// Couleur sûre : #rgb, #rrggbb ou rgb(…) (rendue en #rrggbb) ; transparent = rien.
+function safeColor(v) {
+  const c = String(v || '').trim().toLowerCase();
+  if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/.test(c)) return c;
+  const m = c.match(/^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*([\d.]+)\s*)?\)$/);
+  if (!m || (m[4] !== undefined && Number(m[4]) === 0)) return '';
+  return '#' + [m[1], m[2], m[3]].map((x) => Math.min(255, Number(x)).toString(16).padStart(2, '0')).join('');
+}
+const cssProp = (style, prop) => (String(style || '').match(new RegExp('(?:^|;)\\s*' + prop + '\\s*:\\s*([^;]+)', 'i')) || [])[1] || '';
+const alignStyle = (style) => {
+  const a = cssProp(style, 'text-align').trim().toLowerCase();
+  return ['center', 'right', 'justify'].includes(a) ? ` style="text-align:${a}"` : '';
+};
+// Bloc de citation (barre à gauche) ou simple retrait : mêmes styles que dans l'éditeur.
+const QUOTE_STYLE = 'margin:6px 0;padding:2px 0 2px 12px;border-left:3px solid #c9c3b6;color:#555555';
+const INDENT_STYLE = 'margin:0 0 0 40px;border:none;padding:0';
+// Style sûr d'un passage : police connue, taille entre 10 et 36 px, couleur et surlignage, sinon rien.
+function fontStyle(style = '', face = '', colorAttr = '') {
+  const fam = (String(style).match(/font-family\s*:\s*([^;]+)/i)?.[1] || face || '').split(',')[0].replace(/["']/g, '').trim().toLowerCase();
+  const px = Number((String(style).match(/font-size\s*:\s*(\d+(?:\.\d+)?)px/i) || [])[1]);
+  const parts = [];
+  if (MAIL_FONTS[fam]) parts.push(`font-family:${MAIL_FONTS[fam]}`);
+  if (px >= 10 && px <= 36) parts.push(`font-size:${Math.round(px)}px`);
+  const color = safeColor(cssProp(style, 'color') || colorAttr);
+  if (color) parts.push(`color:${color}`);
+  const bg = safeColor(cssProp(style, 'background-color'));
+  if (bg) parts.push(`background-color:${bg}`);
+  return parts.join(';');
+}
 function sanitizeMailHtml(html) {
   if (!html) return '';
   const doc = parseDocument(String(html), { decodeEntities: true });
@@ -92,14 +128,25 @@ function sanitizeMailHtml(html) {
     if (n.type !== 'tag') return '';
     const name = n.name.toLowerCase();
     if (name === 'br') return '<br>';
+    if (name === 'hr') return '<hr style="border:0;border-top:1px solid #cccccc;margin:12px 0">';
     const inner = walk(n);
     if (name === 'a') {
       const href = safeHref(n.attribs?.href);
       return href ? `<a href="${esc(href)}" style="color:#1f5fbf;text-decoration:underline">${inner}</a>` : inner;
     }
     const tag = MAIL_TAGS[name];
+    if (name === 'span' || name === 'font') { // police / taille choisies dans la barre d'outils
+      const st = fontStyle(n.attribs?.style, n.attribs?.face, n.attribs?.color);
+      return st && inner ? `<span style="${esc(st)}">${inner}</span>` : inner;
+    }
+    if (name === 'blockquote') {
+      const st = String(n.attribs?.style || '');
+      const quote = !st.trim() || /border-left[^;]*solid/i.test(st);
+      return `<blockquote style="${quote ? QUOTE_STYLE : INDENT_STYLE}">${inner}</blockquote>`;
+    }
     if (!tag) return inner;
-    if (tag === 'div') return `<div>${inner || '<br>'}</div>`;
+    if (tag === 'div') return `<div${alignStyle(n.attribs?.style)}>${inner || '<br>'}</div>`;
+    if (tag === 'li') return `<li${alignStyle(n.attribs?.style)}>${inner}</li>`;
     if (tag === 'ul' || tag === 'ol') return `<${tag} style="margin:6px 0;padding-left:24px">${inner}</${tag}>`;
     return `<${tag}>${inner}</${tag}>`;
   }).join('');

@@ -124,7 +124,7 @@
   };
 
   App.register('handover', {
-    title: 'Passation', icon: 'notebook-pen',
+    title: 'Passation', icon: 'notebook-pen', heading: true,
     async render(el) {
       const all = (await App.db.list('handover')).sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
       App.updateHandoverBadge(all);
@@ -136,7 +136,6 @@
       el.innerHTML = `
         <div class="ho-page">
           <div class="ho-bar">
-            <button class="btn btn-primary" data-new>${App.icon('plus')} Nouvelle note</button>
             <label class="mlist-search ho-search">${App.icon('search')}<input type="search" placeholder="Rechercher dans les notes…" value="${esc(state.q)}" data-q></label>
             <div class="seg" data-range title="Période affichée">${RANGES.map(([v, l]) => `<button type="button" class="seg-btn ${state.range === v ? 'on' : ''}" data-r="${v}">${l}</button>`).join('')}</div>
             <label class="cz-toggle" title="N’afficher que les notes importantes"><input type="checkbox" data-only ${state.onlyImportant ? 'checked' : ''}><span class="cz-switch"></span><span>Importantes</span></label>
@@ -144,6 +143,7 @@
             ${App.me()
               ? (unreadCount ? `<button class="btn" data-read-all>${App.icon('check')} Tout marquer comme lu <span class="ho-count">${unreadCount}</span></button>` : `<span class="small ho-uptodate">${App.icon('circle-check')} Tout est lu</span>`)
               : '<span class="small muted">Choisissez votre nom dans « À la réception » pour suivre les notes lues.</span>'}
+            <button class="btn btn-primary" data-new>${App.icon('plus')} Nouvelle note</button>
           </div>
           <div data-list>${notes.length ? groupedHtml(notes) : `<div class="empty card ho-empty">${App.icon('notebook-pen')}<br>Aucune note sur la période.</div>`}</div>
         </div>`;
@@ -185,7 +185,7 @@
   });
 
   const NOTE_FIELDS = [
-    { name: 'text', label: 'Note', type: 'textarea', rows: 7, required: true, placeholder: 'Ce que l’équipe suivante doit savoir : clients particuliers, problèmes en cours, colis attendus, chambres bloquées…' },
+    { name: 'text', label: 'Note', type: 'textarea', rows: 7, required: true, placeholder: 'Ce que l’équipe suivante doit savoir : clients particuliers, problèmes en cours, colis attendus, chambres bloquées…', hint: App.PRIVACY_HINT },
     { name: 'author', label: 'Auteur', type: 'staff', placeholder: '— Choisir —' },
     { name: 'shift', label: 'Service', type: 'select', options: SHIFTS },
     { name: 'important', label: 'Important : à lire en priorité', type: 'checkbox', full: true },
